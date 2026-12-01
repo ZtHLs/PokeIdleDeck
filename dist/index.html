@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PokeIdleDECK</title>
+  <link rel="stylesheet" href="deck.css">
+  <script defer src="deck.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <img class="mark" src="pokebola.png" width="38" height="38" alt="">
+      <h1><span class="brand-name">PokeIdle</span><span class="brand-deck">Deck</span><span class="brand-spark" aria-hidden="true">✦</span></h1>
+      <span id="mode" class="mode"></span>
+    </div>
+    <nav id="navigation" aria-label="Contas e painel"></nav>
+    <div class="actions" id="actions" hidden>
+      <button type="button" data-tool="game" id="game">Jogo</button>
+      <button type="button" data-tool="hunt" id="hunt">PokeCatch</button>
+      <button type="button" data-tool="rotom" id="rotom">Rotom Sniper</button>
+      <button type="button" data-tool="reload">Recarregar</button>
+      <button type="button" id="close-active">Encerrar sessão</button>
+    </div>
+    <output id="status" role="status"></output>
+  </header>
+  <main id="settings" hidden>
+    <div class="page-heading">
+      <div>
+        <h2>Configurações</h2>
+        <p id="session-summary"></p>
+      </div>
+      <button type="button" id="measure">Medir consumo</button>
+    </div>
+    <section id="resume" class="resume" aria-labelledby="resume-title" hidden>
+      <img src="pokebola.png" width="34" height="34" alt="">
+      <div><h3 id="resume-title">Último treinador</h3><p id="resume-identity"></p></div>
+      <button type="button" id="resume-action">Retomar conta</button>
+    </section>
+    <section id="accounts" aria-label="Configuração das quatro contas"></section>
+  </main>
+  <main id="logs" hidden>
+    <div class="page-heading">
+      <div><h2><span class="shiny" aria-hidden="true">✦</span> Logs de shinies</h2>
+        <p>Avistamentos e capturas das contas abertas.</p></div>
+      <select id="journal-filter" aria-label="Filtrar log por conta">
+        <option value="">Todas as contas ativas</option>
+      </select>
+    </div>
+    <ol id="journal"></ol>
+  </main>
+  <template id="account-template">
+    <form>
+      <div class="card-title">
+        <span class="card-mark" aria-hidden="true"></span>
+        <div><h3></h3><p class="trainer" hidden></p></div>
+        <span class="session-state"></span>
+      </div>
+      <fieldset>
+        <legend>Extensões</legend>
+        <label><input name="hunt" type="checkbox"> PokeCatch [SEMANAL]</label>
+        <label><input name="rotom" type="checkbox"> Rotom Sniper</label>
+      </fieldset>
+      <p class="usage" hidden></p>
+      <footer>
+        <button type="submit">Salvar extensões</button>
+        <button type="button" class="open">Abrir conta</button>
+        <button type="button" class="close" hidden>Encerrar sessão</button>
+      </footer>
+    </form>
+  </template>
+</body>
+</html>

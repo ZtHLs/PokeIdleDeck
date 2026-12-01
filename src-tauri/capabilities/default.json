@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Permissões exclusivas para o painel de controle local (Dashboard) do PokeIdle Deck",
+  "webviews": ["dashboard"],
+  "local": true,
+  "permissions": [
+    "core:default"
+  ]
+}

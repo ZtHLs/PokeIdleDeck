@@ -1,0 +1,50 @@
+﻿name: Build Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-windows.yml'
+      - 'dist/**'
+      - 'src-tauri/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-windows-{
+  cancel-in-progress: true
+
+jobs:
+  windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      STATIC_VCRUNTIME: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Setup Rust
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add x86_64-pc-windows-msvc
+      - name: Build portable app and NSIS installer
+        run: npx --yes @tauri-apps/cli@2.11.2 build --ci --target x86_64-pc-windows-msvc --bundles nsis -- --locked
+      - name: Collect both executables
+        shell: pwsh
+        run: |
+          $release = 'src-tauri/target/x86_64-pc-windows-msvc/release'
+          $setup = Get-ChildItem -LiteralPath "$release/bundle/nsis" -Filter '*-setup.exe' -File
+          if (@($setup).Count -ne 1) { throw 'Expected one NSIS installer.' }
+          New-Item -ItemType Directory -Path package | Out-Null
+          Copy-Item -LiteralPath "$release/PokeIdleDECK.exe", $setup.FullName -Destination package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PokeIdleDECK-Windows-x64
+          path: package/*.exe
+          if-no-files-found: error
+          retention-days: 30

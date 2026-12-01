@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "PokeCatch [SEMANAL]",
+  "version": "0.5.13",
+  "description": "By: Thun. Encontra espécies pendentes no Top Catch e percorre as hunts liberadas por nível.",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://pokeidle.io/app*"
+      ],
+      "js": [
+        "src/core.js",
+        "src/game.js",
+        "src/deck-panel.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
