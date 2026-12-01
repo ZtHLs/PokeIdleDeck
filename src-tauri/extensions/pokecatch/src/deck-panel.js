@@ -1,19 +1,43 @@
 (() => {
   'use strict';
   if (typeof globalThis.idleDeckCatchRequest !== 'function') return;
+  const root = document.documentElement;
   let host;
-  document.addEventListener('idledeck:pokecatch', () => {
-    if (host) { host.hidden = !host.hidden; return; }
+  let syncPolling;
+  let exitUltra;
+
+  function show(visible) {
+    host.hidden = !visible;
+    exitUltra.hidden = !root.classList.contains('modo-ultra');
+    if (host.hasAttribute('popover')) {
+      if (visible && !host.matches(':popover-open')) host.showPopover();
+      if (!visible && host.matches(':popover-open')) host.hidePopover();
+    }
+    syncPolling?.();
+  }
+
+  function syncPanel() {
+    const visible = root.hasAttribute('data-idledeck-pokecatch');
+    if (host) { show(visible); return; }
+    if (!visible) return;
     host = document.createElement('aside');
-    host.style.cssText = 'position:fixed;top:12px;right:12px;z-index:2147483000;';
+    host.style.cssText = 'position:fixed;inset:12px 12px auto auto;margin:0;padding:0;border:0;background:transparent;z-index:2147483000;';
+    if (typeof host.showPopover === 'function') host.setAttribute('popover', 'manual');
     const shadow = host.attachShadow({mode: 'closed'});
     const style = document.createElement('style');
     style.textContent = ".catch-panel {\n  color-scheme: dark;\n  font: 15px/1.5 system-ui, sans-serif;\n  background: #171820;\n  color: #eef2f8;\n}\nbody { margin: 0; }\nbody.popup { width: 340px; }\nmain { padding: 20px; max-width: 680px; margin: auto; }\n.identity { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }\nh1 { margin: 0; font-size: 1.4rem; }\n.capture-mark { flex: none; }\nh2 { margin: 20px 0 10px; font-size: 1.1rem; }\np { margin: 8px 0 14px; }\n.muted, small { color: #b2bece; }\n#progress { white-space: pre-line; }\n#region-progress { width: 100%; height: 10px; accent-color: #ffc776; }\n#session-details:not([hidden]) {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr);\n  gap: 8px;\n  margin: 12px 0;\n}\n#session-details > div { background: #252633; border-radius: 8px; padding: 8px 10px; }\n#session-details dt { color: #b2bece; font-size: .78rem; }\n#session-details dd { margin: 1px 0 0; font-weight: 650; font-variant-numeric: tabular-nums; }\n#session-details .session-row:not([hidden]) { display: flex; align-items: baseline; gap: 6px; }\n#trainer-identity { overflow-wrap: anywhere; }\n#trainer-level-detail { flex: none; }\n#session-details .session-clock { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }\n.status {\n  background: #252633;\n  border: 1px solid #464759;\n  border-radius: 8px;\n  padding: 12px;\n  min-height: 45px;\n  overflow-wrap: anywhere;\n}\n.status p { margin: 0; }\n#hunt-context { margin-top: 6px; white-space: pre-line; }\n.status[data-state=\"complete\"] { border-color: #6ba786; }\n.controls { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }\n.controls .primary { grid-column: 1 / -1; }\nbutton {\n  font: inherit;\n  border-radius: 6px;\n  border: 1px solid #5e6175;\n  background: #303242;\n  color: inherit;\n  min-height: 44px;\n  padding: 7px 10px;\n  cursor: pointer;\n}\nbutton.primary { background: #ffc776; color: #302114; border-color: #ffc776; font-weight: 650; }\nbutton:disabled { opacity: .5; cursor: default; }\n\n:focus-visible { outline: 2px solid #ff9b95; outline-offset: 3px; }\n\n:host { all: initial; } :host([hidden]) { display: none !important; } .catch-panel { width: min(330px, 90vw); max-height: 80vh; overflow: auto; border: 1px solid #464759; border-radius: 12px; box-shadow: 0 4px 12px #0007; } .identity h1 { font-size: 1.1rem; }";
     const panel = document.createElement('main');
     panel.className = 'catch-panel';
     panel.innerHTML = "\n    <header class=\"identity\">\n      \n      <h1>PokeCatch [SEMANAL]</h1>\n    </header>\n    <p id=\"progress\" class=\"muted\" hidden></p>\n    <progress id=\"region-progress\" aria-label=\"Espécies confirmadas na região da fila\" hidden></progress>\n    <dl id=\"session-details\" hidden>\n      <div id=\"session-trainer\" class=\"session-row\" hidden>\n        <dt id=\"trainer-identity\" hidden><span id=\"trainer-name\"></span> <span id=\"trainer-arrow\" aria-hidden=\"true\" hidden>→</span></dt>\n        <dd id=\"trainer-level-detail\" hidden>NV: <span id=\"trainer-level\"></span></dd>\n      </div>\n      <div class=\"session-row\">\n        <dt>Capturas na sessão:</dt>\n        <dd id=\"session-captures\">0</dd>\n      </div>\n      <div class=\"session-clock\"><dt>Tempo de sessão</dt><dd id=\"session-time\">00:00:00</dd></div>\n    </dl>\n    <div id=\"status\" class=\"status\" role=\"status\">\n      <p id=\"status-message\"></p>\n      <p id=\"hunt-context\" class=\"muted\" hidden></p>\n    </div>\n    <div class=\"controls\">\n      <button id=\"start\" class=\"primary\" type=\"button\" disabled>Começar progresso</button>\n      <button id=\"stop\" type=\"button\" disabled>Parar progresso</button>\n      <button id=\"refresh\" type=\"button\" disabled>Recarregar sessão</button>\n    </div>\n  ";
+    exitUltra = document.createElement('button');
+    exitUltra.type = 'button';
+    exitUltra.textContent = 'Sair do Ultra Economia';
+    exitUltra.style.gridColumn = '1 / -1';
+    exitUltra.addEventListener('click', () => document.getElementById('ultra-sair')?.click());
+    panel.querySelector('.controls').append(exitUltra);
     shadow.append(style, panel);
-    document.body.append(host);
+    root.append(host);
+    show(true);
     (function setupPanel() {
 'use strict';
 
@@ -106,11 +130,26 @@ async function initialize() {
 
   for (const action of ['start', 'stop', 'refresh']) el(action).addEventListener('click', () => send(action));
   await send('inspect');
-  setInterval(() => { if (!host.hidden && !document.hidden) send('status'); }, 1000);
+  let pollTimer;
+  syncPolling = () => {
+    if (host.hidden || document.hidden) {
+      clearInterval(pollTimer);
+      pollTimer = undefined;
+    } else if (pollTimer == null) {
+      send('status');
+      pollTimer = setInterval(() => send('status'), 1000);
+    }
+  };
+  document.addEventListener('visibilitychange', syncPolling);
+  syncPolling();
 }
 
 initialize().catch(error => { el('status-message').textContent = error.message; });
 
     })();
-  });
+  }
+
+  const observer = new MutationObserver(syncPanel);
+  observer.observe(root, {attributes: true, attributeFilter: ['data-idledeck-pokecatch', 'class']});
+  syncPanel();
 })();

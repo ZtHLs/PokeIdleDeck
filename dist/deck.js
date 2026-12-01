@@ -12,6 +12,7 @@ const journal = get('journal');
 const journalFilter = get('journal-filter');
 const measure = get('measure');
 const decimal = new Intl.NumberFormat('pt-BR', {maximumFractionDigits: 1});
+const rating = new Intl.NumberFormat('pt-BR', {minimumFractionDigits: 3, maximumFractionDigits: 3});
 const date = new Intl.DateTimeFormat('pt-BR', {day: '2-digit', month: '2-digit', year: 'numeric'});
 const time = new Intl.DateTimeFormat('pt-BR', {hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'});
 let current;
@@ -89,23 +90,54 @@ function renderTrainer(index) {
   }
 }
 
+function renderSession(index) {
+  const element = accounts.querySelector(`[data-slot="${index}"] .location`);
+  if (!element) return;
+  const {map, hunt, hunting} = current.sessions[index];
+  element.hidden = !current.active[index] || !current.trainers[index];
+  element.textContent = [map ? 'Mapa ' + map : 'Mapa indisponível',
+    hunt ? 'Hunt ' + hunt : 'Sem hunt', hunting ? 'Caçando' : 'Sem caça ativa'].join(' · ');
+}
+
+function renderExtensionStatus() {
+  const entries = [];
+  current.accounts.forEach((account, index) => {
+    if (!current.active[index]) return;
+    const extensions = [];
+    if (account.hunt) extensions.push(current.sessions[index].catch_running ? 'PokéCatch em execução' : 'PokéCatch habilitado');
+    if (account.rotom) {
+      const running = current.sessions[index].rotom_running;
+      extensions.push(running === true ? 'Rotom Sniper em execução'
+        : running === false ? 'Rotom Sniper em pausa'
+        : current.rotom_open[index] ? 'Rotom Sniper com painel aberto' : 'Rotom Sniper habilitado');
+    }
+    const trainer = current.trainers[index];
+    if (extensions.length) entries.push('Conta ' + (index + 1) + (trainer ? ' · ' + trainer.name : '')
+      + ' — ' + extensions.join(', '));
+  });
+  get('extensions-status').textContent = entries.length ? entries.join(' | ') : 'Nenhuma extensão habilitada nas sessões abertas.';
+}
+
 function renderJournal() {
+  if (document.hidden) return;
   const filter = journalFilter.value;
-  journalFilter.replaceChildren(new Option('Todas as contas ativas', ''));
+  journalFilter.replaceChildren(new Option('Todas as contas', ''));
   current.active.forEach((open, index) => {
-    if (open) journalFilter.add(new Option(accountLabel(index), String(index)));
+    if (open || current.journal.some(item => item.account === index)) {
+      const trainer = current.trainers[index];
+      journalFilter.add(new Option('Conta ' + (index + 1) + (trainer ? ' · ' + trainer.name : ''), String(index)));
+    }
   });
   journalFilter.value = [...journalFilter.options].some(option => option.value === filter) ? filter : '';
-  journalFilter.disabled = !current.active.some(Boolean);
+  journalFilter.disabled = journalFilter.options.length === 1;
   const selected = journalFilter.value;
-  const visible = current.shinies.filter(item => current.active[item.account]
-    && current.trainers[item.account]?.name === item.trainer.name
-    && (selected === '' || item.account === Number(selected)));
+  const visible = current.journal.filter(item => selected === '' || item.account === Number(selected))
+    .sort((left, right) => right.timestamp - left.timestamp);
 
   journal.replaceChildren();
   if (!visible.length) {
     const empty = document.createElement('li');
-    empty.textContent = current.active.some(Boolean) ? 'Nenhum shiny registrado nas contas selecionadas.' : 'Nenhuma sessão aberta.';
+    empty.textContent = 'Nenhuma atividade registrada para a seleção.';
     journal.append(empty);
     return;
   }
@@ -114,12 +146,18 @@ function renderJournal() {
     const line = document.createElement('li');
     line.dataset.slot = item.account;
     const marker = document.createElement('strong');
-    marker.textContent = item.captured ? 'Capturado' : 'Avistado';
-    marker.dataset.captured = item.captured;
-    const pokemon = item.pokemon + (item.level == null ? '' : ' · NV ' + item.level.toLocaleString('pt-BR'));
+    marker.textContent = {
+      shiny_seen: 'Shiny avistado', shiny_captured: 'Shiny capturado',
+      capture: 'Captura', outland_drop: 'Drop raro da Outland',
+    }[item.event];
+    marker.dataset.captured = ['shiny_captured', 'capture'].includes(item.event);
+    const pokemon = [item.item ? item.item + (item.quantity > 1 ? ' ×' + item.quantity : '') : '',
+      item.pokemon, item.level == null ? '' : 'NV ' + item.level.toLocaleString('pt-BR'),
+      item.score == null ? '' : 'Nota ' + rating.format(item.score)].filter(Boolean).join(' · ');
     const meta = document.createElement('small');
     const identity = 'Conta ' + (item.account + 1) + ' · ' + item.trainer.name + ' · NV ' + item.trainer.level.toLocaleString('pt-BR');
-    meta.textContent = [identity, item.hunt].filter(Boolean).join(' · ');
+    meta.textContent = [identity, item.map ? 'Mapa ' + item.map : 'Mapa indisponível',
+      item.hunt && 'Hunt ' + item.hunt].filter(Boolean).join(' · ');
     const heading = document.createElement('div');
     heading.className = 'journal-entry';
     const encounter = document.createElement('span');
@@ -142,10 +180,8 @@ function renderResume() {
 }
 
 function render() {
-  const {selected, active, cockpit, economy} = current;
-  const mode = get('mode');
-  mode.textContent = economy ? 'Economia automática' : 'Modo balanceado';
-  mode.dataset.economy = economy;
+  const {selected, active, cockpit} = current;
+  renderMode();
   navigation.replaceChildren();
   actions.hidden = selected === null;
   settings.hidden = selected !== null || page !== 'settings';
@@ -203,6 +239,7 @@ function render() {
       accounts.append(card);
     }
     renderTrainer(index);
+    renderSession(index);
   });
   for (const [key, label] of [['settings', 'Configurações'], ['logs', 'Logs']]) {
     const tab = button(label, () => openPage(key));
@@ -210,7 +247,23 @@ function render() {
     tab.setAttribute('aria-current', selected === null && page === key ? 'page' : 'false');
     navigation.append(tab);
   }
-  if (!logs.hidden) renderJournal();
+  if (!logs.hidden) {
+    renderExtensionStatus();
+    renderJournal();
+  }
+}
+
+function renderMode() {
+  const mode = get('mode');
+  if (current.selected === null) {
+    mode.textContent = current.economy ? 'Economia do Deck' : 'Modo balanceado do Deck';
+    mode.dataset.economy = current.economy;
+    return;
+  }
+  const {ultra, economy, optimized} = current.sessions[current.selected];
+  const modes = [ultra ? 'Ultra Economia' : economy && 'Economia', optimized && 'Otimizado'].filter(Boolean);
+  mode.textContent = modes.join(' + ') || 'Modo padrão';
+  mode.dataset.economy = ultra || economy || optimized;
 }
 
 measure.addEventListener('click', async () => {
@@ -225,8 +278,10 @@ measure.addEventListener('click', async () => {
       element.hidden = !sample;
       if (!sample) return;
       const gpu = sample.gpu_percent == null ? 'GPU indisponível' : 'GPU ' + decimal.format(sample.gpu_percent) + '%';
+      const privateRam = sample.private_ram_mib == null ? ''
+        : ' · RAM privada ' + sample.private_ram_mib.toLocaleString('pt-BR') + ' MiB';
       element.textContent = 'CPU ' + decimal.format(sample.cpu_percent) + '% · RAM '
-        + sample.ram_mib.toLocaleString('pt-BR') + ' MiB · ' + gpu;
+        + sample.ram_mib.toLocaleString('pt-BR') + ' MiB' + privateRam + ' · ' + gpu;
     });
     notice('');
   } catch (error) {
@@ -251,16 +306,30 @@ events.listen('deck-trainer', ({payload: [index, trainer]}) => {
   if (!current) return;
   current.trainers[index] = trainer;
   renderTrainer(index);
-  if (!logs.hidden) renderJournal();
+  renderSession(index);
+  if (!logs.hidden) {
+    renderExtensionStatus();
+    renderJournal();
+  }
 });
 events.listen('deck-resume', ({payload}) => {
   if (!current) return;
   current.resume = payload;
   renderResume();
 });
-events.listen('deck-shiny', ({payload}) => {
+events.listen('deck-session', ({payload: [index, session]}) => {
   if (!current) return;
-  current.shinies = [payload, ...current.shinies].slice(0, 60);
+  current.sessions[index] = session;
+  renderSession(index);
+  if (current.selected === index) renderMode();
+  if (!logs.hidden) renderExtensionStatus();
+});
+events.listen('deck-log', ({payload}) => {
+  if (!current) return;
+  current.journal = [payload, ...current.journal].slice(0, 120);
   if (!logs.hidden) renderJournal();
+});
+document.addEventListener('visibilitychange', () => {
+  if (current && !logs.hidden && !document.hidden) renderJournal();
 });
 run('get_deck');

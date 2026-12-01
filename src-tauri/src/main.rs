@@ -46,7 +46,8 @@ struct Deck {
     visible: Option<String>,
     resume: Option<activity::Resume>,
     trainers: [Option<activity::Trainer>; COUNT],
-    shinies: VecDeque<activity::Shiny>,
+    sessions: [activity::Session; COUNT],
+    journal: VecDeque<activity::Entry>,
     economy: bool,
 }
 
@@ -54,9 +55,11 @@ struct Deck {
 struct Snapshot {
     resume: Option<activity::Resume>,
     trainers: [Option<activity::Trainer>; COUNT],
-    shinies: VecDeque<activity::Shiny>,
+    sessions: [activity::Session; COUNT],
+    journal: VecDeque<activity::Entry>,
     accounts: [Account; COUNT],
     active: [bool; COUNT],
+    rotom_open: [bool; COUNT],
     selected: Option<usize>,
     cockpit: bool,
     economy: bool,
@@ -73,9 +76,11 @@ fn snapshot(app: &AppHandle, deck: &Deck) -> Snapshot {
     Snapshot {
         resume: deck.resume.clone(),
         trainers: deck.trainers.clone(),
-        shinies: deck.shinies.clone(),
+        sessions: deck.sessions.clone(),
+        journal: deck.journal.clone(),
         accounts: deck.accounts.clone(),
         active: std::array::from_fn(|index| app.get_webview(&account_view(index)).is_some()),
+        rotom_open: std::array::from_fn(|index| app.get_webview(&cockpit_view(index)).is_some()),
         selected: deck.selected,
         cockpit: deck.cockpit,
         economy: deck.economy,
@@ -115,10 +120,11 @@ fn layout(app: &AppHandle, deck: &mut Deck) -> tauri::Result<()> {
     if deck.visible != next {
         if let Some(old) = deck.visible.as_deref().and_then(|label| app.get_webview(label)) {
             old.hide()?;
-            if deck.economy { extensions::memory_target(&old, true); }
+            extensions::memory_target(&old, true);
         }
         if let Some(view) = next.as_deref().and_then(|label| app.get_webview(label)) {
-            if deck.economy { extensions::memory_target(&view, false); }
+            let low = !deck.cockpit && deck.selected.is_some_and(|index| deck.sessions[index].low_memory());
+            extensions::memory_target(&view, low);
             view.show()?;
         }
         deck.visible = next;
@@ -133,17 +139,47 @@ fn layout(app: &AppHandle, deck: &mut Deck) -> tauri::Result<()> {
 fn tray_mode(app: &AppHandle, in_tray: bool) -> tauri::Result<()> {
     let Some(window) = app.get_window("deck") else { return Ok(()); };
     if let Ok(mut deck) = app.state::<Mutex<Deck>>().lock() {
+        if in_tray && deck.in_tray { return Ok(()); }
         deck.in_tray = in_tray;
         layout(app, &mut deck)?;
     }
     if in_tray {
+        if let Some(dashboard) = app.get_webview("dashboard") { extensions::memory_target(&dashboard, true); }
+        refresh_tray(app);
         window.hide()?;
     } else {
+        if let Some(dashboard) = app.get_webview("dashboard") { extensions::memory_target(&dashboard, false); }
         window.unminimize()?;
         window.show()?;
         window.set_focus()?;
     }
     Ok(())
+}
+
+struct TraySessions(Vec<MenuItem<tauri::Wry>>);
+
+fn refresh_tray(app: &AppHandle) {
+    let Some(items) = app.try_state::<TraySessions>() else { return; };
+    let accounts = {
+        let state = app.state::<Mutex<Deck>>();
+        let Ok(deck) = state.lock() else { return; };
+        std::array::from_fn::<_, COUNT, _>(|index| {
+            let open = app.get_webview(&account_view(index)).is_some();
+            let trainer = deck.trainers[index].as_ref();
+            let session = &deck.sessions[index];
+            let status = if !open { "encerrada" }
+                else if trainer.is_none() { "aguardando login" }
+                else if session.hunting { "caçando" }
+                else { "conectada, sem caçar" };
+            let name = trainer.map(|trainer| format!(" · {}", trainer.name)).unwrap_or_default();
+            let hunt = session.hunt.as_ref().filter(|_| session.hunting)
+                .map(|hunt| format!(" · {hunt}")).unwrap_or_default();
+            format!("Conta {}{name} · {status}{hunt}", index + 1)
+        })
+    };
+    for (item, text) in items.0.iter().zip(accounts) {
+        let _ = item.set_text(text.replace('&', "&&"));
+    }
 }
 
 fn validate_index(index: usize) -> Result<(), String> {
@@ -212,8 +248,12 @@ fn game_view(app: &AppHandle, index: usize, account: &Account, economy: bool) ->
         let _ = game.close();
         return Err(error);
     }
-    activity::listen(app, &game, index)?;
-    game.navigate(GAME.parse().unwrap()).map_err(message)?;
+    if let Err(error) = activity::listen(app, &game, index)
+        .and_then(|_| game.navigate(GAME.parse().unwrap()).map_err(message))
+    {
+        let _ = game.close();
+        return Err(error);
+    }
     Ok(game)
 }
 
@@ -239,7 +279,10 @@ async fn select_account(
     deck.selected = index;
     deck.cockpit = false;
     layout(&app, &mut deck).map_err(message)?;
-    Ok(snapshot(&app, &deck))
+    let result = snapshot(&app, &deck);
+    drop(deck);
+    refresh_tray(&app);
+    Ok(result)
 }
 
 #[tauri::command]
@@ -252,12 +295,16 @@ async fn close_account(
     if let Some(view) = app.get_webview(&account_view(index)) { view.close().map_err(message)?; }
     let mut deck = state.lock().map_err(message)?;
     deck.trainers[index] = None;
+    deck.sessions[index] = activity::Session::default();
     if deck.selected == Some(index) {
         deck.selected = None;
         deck.cockpit = false;
     }
     layout(&app, &mut deck).map_err(message)?;
-    Ok(snapshot(&app, &deck))
+    let result = snapshot(&app, &deck);
+    drop(deck);
+    refresh_tray(&app);
+    Ok(result)
 }
 
 #[tauri::command]
@@ -272,10 +319,10 @@ async fn account_tool(
     };
     let game = app.get_webview(&account_view(index)).ok_or("A sessão foi encerrada.")?;
     match tool.as_str() {
-        "hunt" if account.hunt => game.eval("document.dispatchEvent(new Event('idledeck:pokecatch'));").map_err(message)?,
+        "hunt" if account.hunt => game.eval("document.documentElement.toggleAttribute('data-idledeck-pokecatch');").map_err(message)?,
         "rotom" if account.rotom => {
             if app.get_webview(&cockpit_view(index)).is_none() {
-                extensions::open_rotom(&app, &game, &cockpit_view(index), game_position(), browser_args(economy))?;
+                extensions::open_rotom(&app, &game, index, &cockpit_view(index), game_position(), browser_args(economy))?;
             }
         }
         "game" => {}
@@ -309,8 +356,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
     let resume = activity::load_resume(app_handle);
+    let journal = activity::load_journal(app_handle);
     app.manage(activity::ResumeWriter::default());
-    app.manage(Mutex::new(Deck { accounts, resume, economy: detect_economy(), ..Deck::default() }));
+    app.manage(Mutex::new(Deck { accounts, resume, journal, economy: detect_economy(), ..Deck::default() }));
 
     let window = tauri::window::WindowBuilder::new(app, "deck")
         .title("PokeIdleDECK")
@@ -327,7 +375,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let open = MenuItem::with_id(app, "open", "Abrir PokeIdleDECK", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Sair", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let menu = Menu::with_items(app, &[&open])?;
+    let sessions = (0..COUNT).map(|index| {
+        MenuItem::new(app, format!("Conta {} · encerrada", index + 1), false, None::<&str>)
+    }).collect::<tauri::Result<Vec<_>>>()?;
+    for item in &sessions { menu.append(item)?; }
+    menu.append(&quit)?;
+    app.manage(TraySessions(sessions));
     let mut tray = TrayIconBuilder::with_id("idledeck").tooltip("PokeIdleDECK").menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -349,7 +403,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     window.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
-            let _ = tray_mode(&handle, true);
+            let handle = handle.clone();
+            tauri::async_runtime::spawn(async move { handle.exit(0); });
         }
         WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
             if handle.get_window("deck").is_some_and(|window| window.is_minimized().unwrap_or(false)) {
@@ -368,8 +423,11 @@ fn main() {
     let result = tauri::Builder::default()
         .setup(setup)
         .invoke_handler(tauri::generate_handler![get_deck, save_account, select_account, close_account, account_tool, account_usage])
-        .run(tauri::generate_context!());
-    if let Err(error) = result {
-        eprintln!("PokeIdleDECK: {error}");
+        .build(tauri::generate_context!());
+    match result {
+        Ok(app) => app.run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) { activity::save_journal(app); }
+        }),
+        Err(error) => eprintln!("PokeIdleDECK: {error}"),
     }
 }

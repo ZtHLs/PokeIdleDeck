@@ -3,79 +3,362 @@
   const bridge = window.chrome?.webview;
   if (!bridge) return;
 
+  let firstLoad = false;
+  let preferences;
+  // The game's own startup reads the Economy preference before rendering.
+  try {
+    if (!sessionStorage.getItem('idledeck-performance-initialized')) {
+      firstLoad = true;
+      localStorage.setItem('cfg-economia', '1');
+      localStorage.setItem('cfg-otimizado', '1');
+      sessionStorage.setItem('idledeck-performance-initialized', '1');
+    }
+  } catch {}
+
+  const regions = [
+    [75000, 'Paldea'], [40000, 'Galar'], [25000, 'Alola'], [10000, 'Kalos'],
+    [5000, 'Unova'], [1000, 'Sinnoh'], [500, 'Hoenn'], [200, 'Johto'], [1, 'Kanto'],
+  ];
+  const outlandItems = new Map([
+    [70000, 'Bronze Boss Token'], [70011, 'Fragmento de Chave'],
+    [70012, 'Fragmento de Pedra Brilhante'], [70013, 'Fragmento de Bicicleta'],
+  ]);
+  const customDrop = /^(?:sacrifice bone|osso (?:de|do) sacrif[ií]cio|shiny egg fragment|fragmento de ovo shiny)$/i;
+  const huntFields = ['huntSlug', 'noCentro', 'casa', 'boss', 'safari', 'mistico'];
+  const sightings = new Map();
+  const pendingScores = new Map();
+  let hunts = new Map();
+  let position = {};
   let trainer;
   let gameSocket;
-  let hunt;
-  let huntSlug;
-  const sightings = new Map();
+  let lastCombat = 0;
+  let combatTimer;
+  let contextSignature;
+  let encounter;
+  let ultraRequested = false;
+  let scoreCatalog;
+  let retryCatalogAfter = 0;
+
   const report = (kind, data) => bridge.postMessage('idledeck:' + JSON.stringify({kind, ...data}));
-  const number = value => {
+  const clean = value => typeof value === 'string' ? value.trim().slice(0, 96) || undefined : undefined;
+  function number(value) {
     const text = String(value ?? '').trim();
     if (!/^\d+$|^\d{1,3}(?:[.,\s]\d{3})+$/.test(text)) return;
-    const level = Number(text.replace(/\D/g, ''));
-    if (Number.isSafeInteger(level) && level > 0) return level;
-  };
+    const parsed = Number(text.replace(/\D/g, ''));
+    if (parsed > 0 && parsed <= 0xFFFFFFFF) return parsed;
+  }
+  function scoreOf(pokemon) {
+    const value = pokemon?.nota;
+    if (typeof value !== 'number' && !/^\d(?:[.,]\d{1,3})?$|^10(?:[.,]0+)?$/.test(value ?? '')) return;
+    const score = Number(String(value).replace(',', '.'));
+    if (Number.isFinite(score) && score >= 0 && score <= 10) return score;
+  }
+
+  async function loadScoreCatalog() {
+    const sources = ['creatures', 'creatures-novos', 'creatures-outland-novos', 'creatures-formas',
+      'creatures-audit-overrides'];
+    const data = Promise.all(sources.map(async (name, index) => {
+      try {
+        const response = await fetch('/assets/' + name + '.json', {credentials: 'omit'});
+        if (!response.ok) throw new Error('Catálogo indisponível');
+        return await response.json();
+      } catch (error) {
+        if (!index) throw error;
+        return {};
+      }
+    }));
+    const [note, lineage, outland, inherited, evolution, branches, mega, catalogs] = await Promise.all([
+      import('/shared/nota-pokemon.mjs'), import('/shared/linhagem-nota.mjs'),
+      import('/shared/outland.mjs'), import('/shared/herdar-base-outland.mjs'),
+      import('/shared/evolucoes-cruzadas.mjs'), import('/shared/evolucoes-ramificadas.mjs'),
+      import('/shared/megas.mjs'), data,
+    ]);
+    const species = catalogs.slice(0, -1).flatMap(catalog => catalog.creatures ?? []);
+    const baseStats = ['baseHp', 'baseAtk', 'baseDef', 'baseSpAtk', 'baseSpDef', 'baseSpeed'];
+    outland.aplicarRemapOutlandLista(species);
+    const full = new Map(species.map(entry => [entry.pokeId, entry]));
+    const overrides = catalogs.at(-1).overrides ?? [];
+    for (const override of overrides) {
+      const entry = full.get(override.pokeId);
+      if (!entry) continue;
+      for (const stat of baseStats) {
+        if (typeof override[stat] === 'number') entry[stat] = override[stat];
+      }
+    }
+    inherited.herdarBaseOutland(species);
+    evolution.aplicarCadeiasTruncadas(species);
+    evolution.normalizarEvolveLevel600(species);
+    for (const entry of species) {
+      if (outland.isEspelhoFantasmaPokeId(entry.pokeId)) full.delete(entry.pokeId);
+      if (outland.isOutlandPokeId(entry.pokeId)) {
+        entry.evolvesToId = 0;
+        entry.evolveLevel = 0;
+      }
+    }
+    evolution.aplicarEvolucoesEntreGeracoes(species);
+    branches.alinharNivelPadraoRamificado(species);
+    evolution.corrigirNiveisDeEvolucao(species);
+    for (const entry of mega.criarEspeciesMega(species)) {
+      species.push(entry);
+      full.set(entry.pokeId, entry);
+    }
+    lineage.anotarLinhagemDaNota(species, id => full.get(id), mega.elosMegaDaNota(species));
+    // Retain scoring fields only. Sprite, attack and loot catalogs stay with the game.
+    const scoring = new Map();
+    for (const [id, entry] of full) {
+      scoring.set(Number(id), {
+        pokeId: entry.pokeId, name: entry.name, notaAncestrais: entry.notaAncestrais,
+        ...Object.fromEntries(baseStats.map(stat => [stat, entry[stat]])),
+      });
+    }
+    return {scoring, notaDePokemon: note.notaDePokemon};
+  }
+
+  function calculateScore(pokemon) {
+    if (!pokemon?.ivs || !Number.isFinite(Number(pokemon.speciesId))) return;
+    if (!scoreCatalog && Date.now() >= retryCatalogAfter) {
+      scoreCatalog = loadScoreCatalog().catch(() => {
+        scoreCatalog = undefined;
+        retryCatalogAfter = Date.now() + 30_000;
+      });
+    }
+    return scoreCatalog?.then(catalog => {
+      const species = catalog?.scoring.get(Number(pokemon.speciesId));
+      if (!species) return;
+      return scoreOf({nota: catalog.notaDePokemon(pokemon, species)});
+    }).catch(() => undefined);
+  }
 
   function identify(name, level) {
-    name = String(name ?? '').trim();
+    name = clean(name);
     level = number(level);
     if (!name || name === '—' || !level || (name === trainer?.name && level === trainer?.level)) return;
     trainer = {name, level};
     report('trainer', trainer);
   }
 
-  function currentHunt() {
-    const map = document.querySelector('#eco-painel[aria-hidden="false"] #eco-onde, #hud-hunt[data-poke-id]');
-    return hunt || map?.textContent.split(' · ')[0].trim() || huntSlug?.replaceAll('-', ' ');
+  function huntMap(entry) {
+    if (entry.area === 'outland' || entry.regiao === 'outland') return 'Outland';
+    const region = clean(entry.regiao);
+    return region ? region[0].toUpperCase() + region.slice(1)
+      : regions.find(([minimum]) => entry.nivel >= minimum)?.[1];
   }
 
-  function shiny(kind, pokemon, level) {
-    pokemon = typeof pokemon === 'string' ? pokemon.trim() : undefined;
-    level = number(level);
-    if (!trainer || !pokemon) return;
-    report(kind, {pokemon, level, hunt: currentHunt()});
+  function place() {
+    if (position.boss?.arena) return {map: 'Arena de Boss', hunt: clean(position.boss.arena.nome ?? position.boss.arena.key)};
+    if (position.mistico) return {map: 'Arena Mística', hunt: clean(position.mistico.nome)};
+    if (position.safari?.dentro) return {map: 'Safari'};
+    if (position.casa?.dentro) return {map: 'Casa'};
+    if (position.noCentro) return {map: 'Cerulean'};
+    const current = hunts.get(position.huntSlug);
+    return {hunt: current?.nome ?? clean(position.huntSlug)?.replaceAll('-', ' '), map: current?.map};
+  }
+
+  function publishContext() {
+    const location = place();
+    const hunting = Boolean(trainer && (location.hunt || position.safari?.dentro)
+      && Date.now() - lastCombat < 30000);
+    const root = document.documentElement;
+    if (!root) return;
+    const ultra = root.classList.contains('modo-ultra');
+    const economy = root.classList.contains('modo-economia');
+    const optimized = preferences?.otimizadoLigado() ?? firstLoad;
+    const signature = JSON.stringify([location.hunt, location.map, hunting, ultra, economy, optimized]);
+    if (contextSignature === signature) return;
+    contextSignature = signature;
+    report('context', {...location, hunting, ultra, economy, optimized});
+  }
+
+  function markCombat() {
+    lastCombat = Date.now();
+    if (combatTimer != null) return;
+    publishContext();
+    function check() {
+      const remaining = 30000 - (Date.now() - lastCombat);
+      if (remaining > 0) combatTimer = setTimeout(check, remaining);
+      else {
+        combatTimer = undefined;
+        publishContext();
+      }
+    }
+    combatTimer = setTimeout(check, 30000);
+  }
+
+  function updatePosition(state) {
+    if (!state || typeof state !== 'object') return;
+    const original = place();
+    for (const field of huntFields) {
+      if (!Object.hasOwn(state, field)) continue;
+      const value = state[field];
+      if (field === 'casa' || field === 'safari') position[field] = value?.dentro ? {dentro: true} : null;
+      else if (field === 'boss') position.boss = value?.arena
+        ? {arena: {nome: clean(value.arena.nome ?? value.arena.key)}} : null;
+      else if (field === 'mistico') position.mistico = value ? {nome: clean(value.nome)} : null;
+      else position[field] = value;
+    }
+    const next = place();
+    if (next.map !== original.map || next.hunt !== original.hunt) {
+      sightings.clear();
+      encounter = undefined;
+      publishContext();
+    }
+  }
+
+  function log(event, data, where = place()) {
+    if (trainer) report('event', {event, ...where, ...data});
   }
 
   function seen(slot, name, level) {
-    const id = typeof slot === 'number' || typeof slot === 'string' ? slot : undefined;
+    name = clean(name);
+    if (!name || !trainer) return;
     const identity = name + '|' + level;
-    if (id != null && sightings.get(id) === identity) return;
-    if (id != null) {
+    if (slot != null && sightings.get(slot) === identity) return;
+    if (slot != null) {
       if (sightings.size >= 128) sightings.delete(sightings.keys().next().value);
-      sightings.set(id, identity);
+      sightings.set(slot, identity);
     }
-    shiny('seen', name, level);
+    log('shiny_seen', {pokemon: name, level: number(level)});
+  }
+
+  function finishCapture(pending, score) {
+    if (pending.shiny || score > 3.5) {
+      log(pending.shiny ? 'shiny_captured' : 'capture', {...pending.details, score, timestamp: pending.at}, pending.where);
+    }
+  }
+
+  function capture(item) {
+    const pokemon = item.pokemon;
+    const name = clean(pokemon?.nome);
+    if (!name || !trainer) return;
+    const details = {pokemon: name, level: number(pokemon.level ?? item.levelSelvagem)};
+    const pending = {details, where: place(), shiny: Boolean(pokemon.shiny), at: Date.now()};
+    const score = scoreOf(pokemon) ?? scoreOf(item);
+    if (score != null) {
+      finishCapture(pending, score);
+      return;
+    }
+    const key = pokemon.id == null ? undefined : String(pokemon.id);
+    const calculation = calculateScore(pokemon);
+    if (key != null && (!pending.shiny || calculation)) {
+      if (pendingScores.size >= 24) pendingScores.delete(pendingScores.keys().next().value);
+      pendingScores.set(key, pending);
+    }
+    if (!calculation) {
+      if (pending.shiny) finishCapture(pending);
+      return;
+    }
+    const player = trainer.name;
+    calculation.then(fallback => {
+      if (trainer?.name !== player || (key != null && pendingScores.get(key) !== pending)) return;
+      if (key != null && (fallback != null || pending.shiny)) pendingScores.delete(key);
+      if (fallback != null || pending.shiny) finishCapture(pending, fallback);
+    });
+  }
+
+  function resolveScores(state) {
+    if (!pendingScores.size || !Array.isArray(state?.pokemons)) return;
+    for (const pokemon of state.pokemons) {
+      const key = String(pokemon.id);
+      const pending = pendingScores.get(key);
+      const score = scoreOf(pokemon);
+      if (!pending || score == null) continue;
+      pendingScores.delete(key);
+      if (Date.now() - pending.at < 60000) finishCapture(pending, score);
+    }
+  }
+
+  function rareDrops(item) {
+    if (item.quem !== 'selvagem' || place().map !== 'Outland' || !Array.isArray(item.drops)) return;
+    for (const drop of item.drops) {
+      const name = clean(drop.nome);
+      const known = outlandItems.get(Number(drop.itemId));
+      if (!known && !customDrop.test(name ?? '') && !/^(?:raro|lend[aá]ri[oa]|m[ií]tic[oa]|rare|legendary|mythical)$/i.test(drop.raridade ?? '')) continue;
+      const pokemon = clean(item.nome);
+      const matched = encounter?.pokemon === pokemon;
+      log('outland_drop', {item: name ?? known, quantity: number(drop.qtd), pokemon,
+        level: number(item.level ?? item.nivel ?? item.nv) ?? (matched ? encounter.level : undefined)});
+    }
+  }
+
+  function activateUltra() {
+    if (!ultraRequested || !trainer) return;
+    if (document.documentElement.classList.contains('modo-ultra')) {
+      ultraRequested = false;
+      return;
+    }
+    const settings = document.getElementById('btn-config');
+    if (!settings) return;
+    const alreadyOpen = Boolean(document.getElementById('cfg-corpo'));
+    if (!alreadyOpen) settings.click();
+    document.querySelector('#cfg-corpo [data-cfg-cat="desempenho"]')?.click();
+    const toggle = document.getElementById('cfg-ultra');
+    if (toggle && toggle.getAttribute('aria-checked') !== 'true') toggle.click();
+    if (!toggle || toggle.getAttribute('aria-checked') === 'true') {
+      if (!alreadyOpen) document.getElementById('modal-fechar')?.click();
+    }
+    if (toggle) ultraRequested = false;
   }
 
   function receive(event) {
     const text = event.data;
     if (typeof text !== 'string' || text.length > 6_000_000) return;
-    if (!/^\{\s*"t"\s*:\s*"(?:batalha|campo(?:\.init)?|welcome)"/.test(text)) return;
-    if (!/"(?:sh|shiny)"\s*:\s*(?:true|1)(?!\d)|"(?:welcome|campo\.init|hunt|levelup)"|"fora"\s*:\s*\[[^\]]/.test(text)) return;
+    const kind = /^\{\s*"t"\s*:\s*"(batalha|campo(?:\.init)?|estado|welcome)"/.exec(text)?.[1];
+    if (!kind) return;
+    if (kind === 'batalha') {
+      markCombat();
+      if (!/"(?:hunt|levelup|capturado|spawn|bola|morte)"/.test(text)) return;
+    }
+    if (kind === 'campo' && !/"sh"\s*:\s*(?:true|1)(?!\d)|"fora"\s*:\s*\[[^\]]/.test(text)) return;
+    if (kind === 'estado' && !/"(?:huntSlug|noCentro|casa|boss|safari|mistico)"\s*:/.test(text)
+      && (!pendingScores.size || !text.includes('"pokemons"'))) return;
     let packet;
     try { packet = JSON.parse(text); } catch { return; }
-    if (packet.t === 'welcome') {
-      identify(packet.estado?.nick, packet.estado?.level);
-      hunt = undefined;
-      huntSlug = packet.estado?.huntSlug || undefined;
+    if (kind === 'welcome') {
+      const state = packet.estado;
+      identify(state?.nick, state?.level);
+      hunts = new Map((packet.hunts ?? []).map(entry => [entry.slug, {nome: clean(entry.nome), map: huntMap(entry)}]));
+      for (const [id, title] of [
+        [packet.casas?.fragmento?.itemId, 'Fragmento de Chave'],
+        [packet.shinyStone?.fragmentoId, 'Fragmento de Pedra Brilhante'],
+        [packet.bicicletas?.fragmento?.itemId, 'Fragmento de Bicicleta'],
+      ]) {
+        if (Number.isInteger(id)) outlandItems.set(id, title);
+      }
+      position = {};
       sightings.clear();
-    } else if (packet.t === 'campo' || packet.t === 'campo.init') {
-      if (packet.t === 'campo.init' && (packet.centro || packet.casa)) { hunt = undefined; huntSlug = undefined; sightings.clear(); return; }
+      pendingScores.clear();
+      updatePosition(state);
+      publishContext();
+      report('catch', {running: document.documentElement.hasAttribute('data-idledeck-catching')});
+      if (ultraRequested) setTimeout(activateUltra, 0);
+    } else if (kind === 'estado') {
+      updatePosition(packet.estado);
+      resolveScores(packet.estado);
+    } else if (kind === 'campo' || kind === 'campo.init') {
+      if (kind === 'campo.init' && (packet.centro || packet.casa)) {
+        updatePosition({noCentro: Boolean(packet.centro), casa: packet.casa ? {dentro: true} : null});
+        return;
+      }
       for (const slot of packet.fora ?? []) sightings.delete(slot);
       for (const mob of packet.mobs ?? []) {
         if (mob.sh && mob.n && mob.nv && !mob.tr && !mob.dn && !mob.bn && mob.ti == null) seen(mob.s, mob.n, mob.nv);
       }
-    } else if (packet.t === 'batalha') {
+    } else {
       for (const item of packet.ev ?? []) {
         if (item.k === 'hunt') {
-          if (hunt !== item.nome) sightings.clear();
-          hunt = item.nome;
+          const slug = item.slug ?? item.huntSlug;
+          const byName = [...hunts].filter(([, hunt]) => hunt.nome === item.nome);
+          const next = slug ?? (byName.length === 1 ? byName[0][0] : undefined);
+          if (next) updatePosition({huntSlug: next, noCentro: false, casa: null, boss: null, safari: null, mistico: null});
         } else if (item.k === 'levelup' && item.quem === 'treinador') {
           identify(trainer?.name, item.level);
-        } else if (item.k === 'capturado' && item.pokemon?.shiny) {
-          shiny('captured', item.pokemon.nome, item.levelSelvagem || item.pokemon.level);
-        } else if ((item.k === 'spawn' || item.k === 'bola') && item.shiny && item.nome) {
-          seen(item.slot, item.nome, item.level || item.nivel);
+        } else if (item.k === 'capturado') {
+          capture(item);
+        } else if (item.k === 'morte') {
+          rareDrops(item);
+        } else if (item.k === 'spawn' || item.k === 'bola') {
+          if (item.k === 'spawn') encounter = {pokemon: clean(item.nome), level: number(item.level ?? item.nivel ?? item.nv)};
+          if (item.shiny) seen(item.slot, item.nome, item.level ?? item.nivel);
         }
       }
     }
@@ -86,11 +369,17 @@
       const socket = Reflect.construct(target, args, type);
       if (socket.url === 'wss://pokeidle.io/') {
         gameSocket = socket;
-        socket.addEventListener('message', receive);
+        socket.addEventListener('message', event => { if (gameSocket === socket) receive(event); });
         socket.addEventListener('close', () => {
           if (gameSocket !== socket || !trainer) return;
-          trainer = hunt = huntSlug = undefined;
+          trainer = encounter = undefined;
+          position = {};
+          contextSignature = undefined;
+          lastCombat = 0;
+          clearTimeout(combatTimer);
+          combatTimer = undefined;
           sightings.clear();
+          pendingScores.clear();
           report('disconnected', {});
         });
       }
@@ -98,27 +387,45 @@
     }
   });
 
-  function updateIdentity() {
-    if (gameSocket?.readyState !== WebSocket.OPEN) return;
-    const name = document.getElementById('tr-nick')?.textContent;
-    const level = document.getElementById('tr-level')?.textContent;
-    if (name && name.trim() !== '—') identify(name, level);
-  }
-
-  function updateScene() {
-    document.documentElement?.classList.toggle('idledeck-background', document.hidden);
-  }
-  document.addEventListener('visibilitychange', updateScene);
   document.addEventListener('DOMContentLoaded', () => {
+    const root = document.documentElement;
     const style = document.createElement('style');
     style.textContent = '.idledeck-background #cena { visibility: hidden !important; }';
     document.head.append(style);
-    const observer = new MutationObserver(updateIdentity);
+    const updateScene = () => root.classList.toggle('idledeck-background', document.hidden);
+    document.addEventListener('visibilitychange', updateScene);
+    updateScene();
+
+    const observer = new MutationObserver(records => {
+      if (records.some(record => record.attributeName === 'data-idledeck-pokecatch')) {
+        ultraRequested = root.hasAttribute('data-idledeck-pokecatch');
+        activateUltra();
+      }
+      if (records.some(record => record.attributeName === 'data-idledeck-catching')) {
+        report('catch', {running: root.hasAttribute('data-idledeck-catching')});
+      }
+      if (records.some(record => record.attributeName === 'class')) publishContext();
+      if (records.some(record => record.target !== root)
+        && gameSocket?.readyState === WebSocket.OPEN) {
+        identify(document.getElementById('tr-nick')?.textContent, document.getElementById('tr-level')?.textContent);
+      }
+    });
+    observer.observe(root, {attributes: true, attributeFilter: ['class', 'data-idledeck-pokecatch', 'data-idledeck-catching']});
+    document.addEventListener('click', event => {
+      if (event.target?.closest?.('#cfg-otimizado')) setTimeout(publishContext, 0);
+    }, true);
     for (const id of ['tr-nick', 'tr-level']) {
       const element = document.getElementById(id);
       if (element) observer.observe(element, {childList: true, characterData: true, subtree: true});
     }
-    updateIdentity();
-    updateScene();
+    ultraRequested = root.hasAttribute('data-idledeck-pokecatch');
+    activateUltra();
+    publishContext();
   }, {once: true});
+
+  import('/preferencias.mjs').then(prefs => {
+    preferences = prefs;
+    if (firstLoad && !prefs.otimizadoLigado()) prefs.definirOtimizado(true);
+    publishContext();
+  }).catch(() => {});
 })();

@@ -41,12 +41,13 @@
   </main>
   <main id="logs" hidden>
     <div class="page-heading">
-      <div><h2><span class="shiny" aria-hidden="true">✦</span> Logs de shinies</h2>
-        <p>Avistamentos e capturas das contas abertas.</p></div>
+      <div><h2>Logs de atividade</h2>
+        <p>Shinies, capturas com nota acima de 3,500 e drops raros da Outland.</p></div>
       <select id="journal-filter" aria-label="Filtrar log por conta">
-        <option value="">Todas as contas ativas</option>
+        <option value="">Todas as contas</option>
       </select>
     </div>
+    <p id="extensions-status" role="status"></p>
     <ol id="journal"></ol>
   </main>
   <template id="account-template">
@@ -56,6 +57,7 @@
         <div><h3></h3><p class="trainer" hidden></p></div>
         <span class="session-state"></span>
       </div>
+      <p class="location" hidden></p>
       <fieldset>
         <legend>Extensões</legend>
         <label><input name="hunt" type="checkbox"> PokeCatch [SEMANAL]</label>

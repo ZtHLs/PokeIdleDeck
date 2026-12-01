@@ -35,22 +35,22 @@ Os arquivos ficam em `src-tauri/target/x86_64-pc-windows-msvc/release/`. O insta
 
 | Ferramenta | Como usar |
 | --- | --- |
-| **PokeCatch [SEMANAL]** | Vem no executável. Abra a conta e clique em **PokeCatch** no topo para ver a hunt atual, iniciar ou parar a fila do Top Catch e acompanhar as capturas. |
+| **PokeCatch [SEMANAL]** | Abra a conta e clique em **PokeCatch**. O painel abre em Ultra Economia. Use o botão do jogo para sair do modo enquanto o painel estiver aberto. |
 | **Rotom Sniper** | Marque a extensão no cartão da conta e salve. O PokeIdleDECK baixa a versão disponível na [Chrome Web Store](https://chromewebstore.google.com/detail/rotom-sniper-assistente-p/olccbpdjdkbfgondiiaicmlifhbcggmk) na primeira ativação e verifica a assinatura do pacote. Abra a conta e clique em **Rotom Sniper** para acessar o cockpit. |
 
 O login é feito diretamente no jogo em cada perfil. O Google pode bloquear a autenticação em navegadores incorporados. Use um método oferecido na tela de login. As extensões são configuradas por conta. Para alterar quais estão habilitadas, encerre a sessão correspondente, salve os ajustes e abra a conta novamente. Com o Rotom instalado, o aplicativo consulta a loja uma vez ao iniciar. Uma versão nova é preparada em segundo plano e aplicada antes da próxima abertura de conta com todas as sessões encerradas, ou na próxima abertura do aplicativo.
 
-## Diário de shinies
+## Logs de atividade
 
-Os cartões reconhecem o nome e o nível do treinador ao conectar. A aba **Logs** reúne os avistamentos e as capturas das sessões abertas. O PokeIdleDECK mantém até 60 registros recentes em memória enquanto o app está aberto. Cada entrada mostra a data e a hora local do evento, com segundos, além da conta, do treinador, da hunt, do Pokémon e do nível quando o jogo informa esse dado. O filtro permite ver uma conta por vez. O avistamento depende dos dados de campo ou de batalha enviados pelo jogo.
+Os cartões mostram o treinador, o mapa e a hunt da sessão. A aba **Logs** reúne shinies, drops raros da Outland e capturas com nota maior que 3,500. Os registros incluem data, hora local, conta, mapa, hunt e o nível quando informado pelo jogo. As capturas incluem a nota quando disponível. O filtro permite ver uma conta por vez, e o painel indica as extensões habilitadas e em execução. Até 120 registros são salvos ao encerrar o aplicativo.
 
 ## Modo de descanso
 
 O painel abre sem carregar nenhuma página do jogo. Uma conta só cria seu WebView ao ser aberta. Ao trocar de conta, abrir **Configurações** ou **Logs** ou ir para a bandeja, o PokeIdleDECK oculta a página fora de foco e desativa a exibição da cena. As sessões abertas podem continuar conectadas em segundo plano. **Encerrar sessão** fecha o WebView daquela conta, e a autenticação fica salva no perfil para a próxima abertura.
 
-Na abertura, o PokeIdleDECK escolhe entre modo econômico e balanceado usando os núcleos disponíveis e a memória física. Em máquinas com menos recursos, reduz a prioridade de memória das páginas ocultas e deixa o WebView2 limitar a atividade em segundo plano.
+Cada conta inicia com Modo Economia e Modo Otimizado no jogo. O WebView2 recebe uma meta de memória baixa para páginas ocultas e sessões em Economia ou Ultra Economia. O aplicativo também escolhe a política de temporizadores do navegador conforme o hardware.
 
-Em **Configurações**, use **Medir consumo** para ver uma amostra de CPU, memória residente e GPU por sessão. A GPU é exibida quando o contador do Windows está disponível. O painel é estático, sem animações nem consultas periódicas. O executável é compilado com otimização de tamanho. A saída de áudio do jogo é desativada. Minimizar ou fechar a janela envia o app para a bandeja, e **Sair** no menu da bandeja encerra todas as sessões.
+Em **Configurações**, use **Medir consumo** para ver CPU, memória residente, RAM privada residente e GPU por sessão. A RAM privada e a GPU dependem dos contadores disponíveis no Windows. O executável é compilado com otimização de tamanho e o áudio fica desativado. Minimizar envia o app para a bandeja, cujo menu mostra as contas conectadas e quais estão caçando. O **X** e o item **Sair** encerram o aplicativo e todas as sessões.
 
 O uso de CPU e GPU depende do hardware, do jogo e das extensões ligadas. Uma sessão que continua conectada executa tarefas em segundo plano e pode usar CPU. Para o menor consumo, encerre as contas que estiverem sobrando.
 

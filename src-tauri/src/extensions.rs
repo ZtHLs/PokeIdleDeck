@@ -189,7 +189,7 @@ pub fn on_webview<T: Send + 'static>(
 }
 
 pub fn open_rotom(
-    app: &AppHandle, game: &Webview, label: &str, position: LogicalPosition<f64>, args: &str,
+    app: &AppHandle, game: &Webview, account: usize, label: &str, position: LogicalPosition<f64>, args: &str,
 ) -> Result<(), String> {
     let id = on_webview(game, |native| {
         let profile = profile(&native).map_err(super::message)?;
@@ -201,21 +201,43 @@ pub fn open_rotom(
     if id.len() != 32 || !id.bytes().all(|letter| (b'a'..=b'p').contains(&letter)) {
         return Err("Identificador de extensão inválido.".into());
     }
-    let url = format!("chrome-extension://{id}/cockpit.html").parse().map_err(super::message)?;
+    let page = format!("chrome-extension://{id}/cockpit.html");
+    let url = page.parse().map_err(super::message)?;
     let profile = super::data_root(app)?.join("profiles").join(game.label());
     let window = app.get_window("deck").ok_or("Janela do IdleDeck indisponível.")?;
     let view = window.add_child(
-        WebviewBuilder::new(label, WebviewUrl::External(url))
+        WebviewBuilder::new(label, WebviewUrl::External("about:blank".parse().unwrap()))
             .data_directory(profile)
             .browser_extensions_enabled(true)
             .additional_browser_args(args)
+            .initialization_script(ROTOM_STATUS)
             .focused(false),
         position, LogicalSize::new(1.0, 1.0),
     ).map_err(super::message)?;
-    view.hide().map_err(super::message)?;
+    let result = (|| {
+        view.hide().map_err(super::message)?;
+        super::activity::listen_rotom(app, &view, account, page)?;
+        view.navigate(url).map_err(super::message)
+    })();
+    if result.is_err() { let _ = view.close(); }
+    result?;
     Ok(())
 }
 
+const ROTOM_STATUS: &str = r#"
+(() => {
+  if (location.protocol !== 'chrome-extension:' || location.pathname !== '/cockpit.html') return;
+  const storage = globalThis.chrome?.storage;
+  const bridge = globalThis.chrome?.webview;
+  if (!storage?.local || !bridge) return;
+  const key = 'rotom_sniper_enabled';
+  const send = value => bridge.postMessage('idledeck:' + JSON.stringify({kind: 'rotom', running: value === true}));
+  storage.local.get(key, values => send(values[key] ?? true));
+  storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && Object.hasOwn(changes, key)) send(changes[key].newValue);
+  });
+})();
+"#;
 
 pub fn memory_target(view: &Webview, low: bool) {
     let target = if low { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW }

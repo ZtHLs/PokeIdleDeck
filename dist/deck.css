@@ -60,6 +60,7 @@ h3 { margin: 0; font-size: 15px; }
 .session-state { margin-left: auto; padding: 3px 6px; border-radius: 6px; color: #c4cada; background: #1a2435; white-space: nowrap; font-size: 11px; }
 .session-state[data-active="true"] { color: #a3e8c4; background: #1b3c33; }
 .trainer { margin: 1px 0 0; color: var(--accent); font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
+.location, #extensions-status { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 fieldset { min-inline-size: 0; border: 0; padding: 0; margin: 10px 0 12px; }
 legend { color: var(--muted); padding: 0; font-size: 12px; }
 fieldset label { display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px; margin: 3px 4px 0 0; border: 1px solid #344664; border-radius: 6px; }

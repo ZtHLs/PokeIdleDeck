@@ -792,6 +792,7 @@
     const {signal} = job;
     status = {...status, ready: false, running: starting, checking: true,
       message: action === 'refresh' ? 'Recalculando a sessão…' : 'Conferindo mapa e Top Catch…'};
+    if (starting) document.documentElement.setAttribute('data-idledeck-catching', '');
     (async () => {
       if (!navigator.locks) throw new Error('O navegador não disponibilizou o bloqueio de abas.');
       await navigator.locks.request('weekly-catch-session', {ifAvailable: true}, async lock => {
@@ -813,6 +814,7 @@
       status = {...status, running: false, checking: false, stopping: false,
         ready: stopped && status.pending > 0, message: error.message};
     }).finally(() => {
+      if (starting) document.documentElement.removeAttribute('data-idledeck-catching');
       if (clock) clock.endedAt ??= Date.now();
       lastInspection = Date.now();
       job = null;

@@ -1,10 +1,10 @@
 use serde::{Deserialize, Serialize};
-use std::{fs, sync::Mutex, time::{SystemTime, UNIX_EPOCH}};
+use std::{collections::VecDeque, fs, sync::Mutex, time::{SystemTime, UNIX_EPOCH}};
 use tauri::{AppHandle, Emitter, EventTarget, Manager, Webview};
 use webview2_com::{CoTaskMemPWSTR, WebMessageReceivedEventHandler};
 use windows_core::PWSTR;
 
-const LIMIT: usize = 60;
+const LIMIT: usize = 120;
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Trainer {
@@ -42,15 +42,66 @@ fn save_resume(app: AppHandle) {
     });
 }
 
-#[derive(Clone, Serialize)]
-pub struct Shiny {
+#[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Session {
+    pub hunt: Option<String>,
+    pub map: Option<String>,
+    pub hunting: bool,
+    pub ultra: bool,
+    pub economy: bool,
+    pub optimized: bool,
+    pub catch_running: bool,
+    pub rotom_running: Option<bool>,
+}
+
+impl Session {
+    pub fn low_memory(&self) -> bool { self.ultra || self.economy }
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum EventKind { ShinySeen, ShinyCaptured, Capture, OutlandDrop }
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Entry {
     account: usize,
     trainer: Trainer,
-    pokemon: String,
+    event: EventKind,
+    pokemon: Option<String>,
     level: Option<u32>,
     hunt: Option<String>,
-    captured: bool,
+    map: Option<String>,
+    score: Option<f64>,
+    item: Option<String>,
+    quantity: Option<u32>,
     timestamp: u64,
+}
+
+pub fn load_journal(app: &AppHandle) -> VecDeque<Entry> {
+    let Ok(root) = super::data_root(app) else { return VecDeque::new(); };
+    let path = root.join("journal.json");
+    if !fs::metadata(&path).is_ok_and(|info| info.len() <= 1024 * 1024) {
+        return VecDeque::new();
+    }
+    let mut journal: VecDeque<Entry> = fs::read(path).ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    journal.retain(|entry| entry.account < super::COUNT);
+    journal.truncate(LIMIT);
+    journal
+}
+
+pub fn save_journal(app: &AppHandle) {
+    let result = (|| -> Result<(), String> {
+        let state = app.state::<Mutex<super::Deck>>();
+        let journal = state.lock().map_err(super::message)?.journal.clone();
+        if journal.is_empty() { return Ok(()); }
+        let root = super::data_root(app)?;
+        fs::create_dir_all(&root).map_err(super::message)?;
+        let pending = root.join("journal.tmp");
+        fs::write(&pending, serde_json::to_vec(&journal).map_err(super::message)?).map_err(super::message)?;
+        fs::rename(pending, root.join("journal.json")).map_err(super::message)
+    })();
+    if let Err(error) = result { eprintln!("PokeIdleDECK: {error}"); }
 }
 
 #[derive(Deserialize)]
@@ -58,24 +109,40 @@ pub struct Shiny {
 enum Report {
     Trainer { name: String, level: u32 },
     Disconnected,
-    Seen { pokemon: String, level: Option<u32>, hunt: Option<String> },
-    Captured { pokemon: String, level: Option<u32>, hunt: Option<String> },
+    Context { hunt: Option<String>, map: Option<String>, hunting: bool, ultra: bool, economy: bool, optimized: bool },
+    Catch { running: bool },
+    Rotom { running: bool },
+    Event {
+        event: EventKind, pokemon: Option<String>, level: Option<u32>,
+        hunt: Option<String>, map: Option<String>, score: Option<f64>,
+        item: Option<String>, quantity: Option<u32>, timestamp: Option<u64>,
+    },
 }
 
 fn notify<T: Serialize + Clone>(app: &AppHandle, name: &str, payload: T) {
     let _ = app.emit_to(EventTarget::webview("dashboard"), name, payload);
 }
 
+fn short(text: Option<String>) -> Option<String> {
+    text.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty() && value.len() <= 128)
+}
+
 fn report(app: &AppHandle, account: usize, report: Report) {
     let state = app.state::<std::sync::Mutex<super::Deck>>();
     let Ok(mut deck) = state.lock() else { return; };
-    let captured = matches!(report, Report::Captured { .. });
     match report {
         Report::Disconnected => {
-            if deck.trainers[account].take().is_some() {
-                drop(deck);
-                notify(app, "deck-trainer", (account, None::<Trainer>));
-            }
+            deck.trainers[account] = None;
+            // The WebView can stay in ultra mode while the socket is reconnecting.
+            let previous = &deck.sessions[account];
+            let session = Session { ultra: previous.ultra, economy: previous.economy,
+                optimized: previous.optimized, rotom_running: previous.rotom_running,
+                ..Session::default() };
+            deck.sessions[account] = session.clone();
+            drop(deck);
+            notify(app, "deck-trainer", (account, None::<Trainer>));
+            notify(app, "deck-session", (account, session));
+            super::refresh_tray(app);
         }
         Report::Trainer { name, level } => {
             let name = name.trim();
@@ -89,27 +156,79 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             if changed { deck.resume = Some(resume.clone()); }
             drop(deck);
             notify(app, "deck-trainer", (account, trainer));
+            if first_login { super::refresh_tray(app); }
             if changed {
                 save_resume(app.clone());
                 notify(app, "deck-resume", resume);
             }
         }
-        Report::Seen { pokemon, level, hunt } | Report::Captured { pokemon, level, hunt } => {
-            if pokemon.is_empty() || pokemon.len() > 128 { return; }
-            let Some(trainer) = deck.trainers[account].clone() else { return; };
-            let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-            let item = Shiny {
-                account, trainer, pokemon, level, hunt: hunt.filter(|name| !name.is_empty() && name.len() <= 128), captured, timestamp,
-            };
-            if deck.shinies.len() >= LIMIT { deck.shinies.pop_back(); }
-            deck.shinies.push_front(item.clone());
+        Report::Context { hunt, map, hunting, ultra, economy, optimized } => {
+            let previous = &deck.sessions[account];
+            let session = Session { hunt: short(hunt), map: short(map), hunting, ultra, economy, optimized,
+                ..previous.clone() };
+            if previous == &session { return; }
+            let low = session.low_memory();
+            let changed_memory_target = low != previous.low_memory();
+            let label = super::account_view(account);
+            let hidden = deck.visible.as_deref() != Some(&label);
+            deck.sessions[account] = session.clone();
             drop(deck);
-            notify(app, "deck-shiny", item);
+            if changed_memory_target && !hidden {
+                if let Some(view) = app.get_webview(&label) { super::extensions::memory_target(&view, low); }
+            }
+            notify(app, "deck-session", (account, session));
+            super::refresh_tray(app);
+        }
+        Report::Catch { running } => {
+            let session = &mut deck.sessions[account];
+            if session.catch_running == running { return; }
+            session.catch_running = running;
+            let session = session.clone();
+            drop(deck);
+            notify(app, "deck-session", (account, session));
+        }
+        Report::Rotom { running } => {
+            let session = &mut deck.sessions[account];
+            if session.rotom_running == Some(running) { return; }
+            session.rotom_running = Some(running);
+            let session = session.clone();
+            drop(deck);
+            notify(app, "deck-session", (account, session));
+        }
+        Report::Event { event, pokemon, level, hunt, map, score, item, quantity, timestamp } => {
+            let pokemon = short(pokemon);
+            let item = short(item);
+            let score = score.filter(|score| score.is_finite() && (0.0..=10.0).contains(score));
+            match event {
+                EventKind::OutlandDrop if item.is_none() => return,
+                EventKind::Capture if pokemon.is_none() || !score.is_some_and(|score| score > 3.5) => return,
+                EventKind::ShinySeen | EventKind::ShinyCaptured if pokemon.is_none() => return,
+                _ => {}
+            }
+            let Some(trainer) = deck.trainers[account].clone() else { return; };
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+            let timestamp = timestamp.filter(|time| (now.saturating_sub(60_000)..=now).contains(time)).unwrap_or(now);
+            let entry = Entry {
+                account, trainer, event, pokemon, level, hunt: short(hunt),
+                map: short(map), score, item, quantity, timestamp,
+            };
+            if deck.journal.len() >= LIMIT { deck.journal.pop_back(); }
+            deck.journal.push_front(entry.clone());
+            drop(deck);
+            notify(app, "deck-log", entry);
         }
     }
 }
 
 pub fn listen(app: &AppHandle, view: &Webview, account: usize) -> Result<(), String> {
+    listen_source(app, view, account, None)
+}
+
+pub fn listen_rotom(app: &AppHandle, view: &Webview, account: usize, page: String) -> Result<(), String> {
+    listen_source(app, view, account, Some(page))
+}
+
+fn listen_source(app: &AppHandle, view: &Webview, account: usize, cockpit: Option<String>) -> Result<(), String> {
     let app = app.clone();
     super::extensions::on_webview(view, move |native| {
         let handler = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
@@ -117,13 +236,19 @@ pub fn listen(app: &AppHandle, view: &Webview, account: usize) -> Result<(), Str
             let mut source = PWSTR::null();
             unsafe { args.Source(&mut source)?; }
             let source = CoTaskMemPWSTR::from(source).to_string();
-            if !source.starts_with("https://pokeidle.io/app") { return Ok(()); }
+            let page = source.split(['?', '#']).next().unwrap_or_default();
+            let trusted = if let Some(cockpit) = &cockpit { page == cockpit } else {
+                matches!(page, "https://pokeidle.io/app" | "https://pokeidle.io/app/")
+            };
+            if !trusted { return Ok(()); }
             let mut raw = PWSTR::null();
             if unsafe { args.TryGetWebMessageAsString(&mut raw) }.is_err() { return Ok(()); }
             let raw = CoTaskMemPWSTR::from(raw).to_string();
             let Some(raw) = raw.strip_prefix("idledeck:") else { return Ok(()); };
             if raw.len() <= 1024 {
-                if let Ok(update) = serde_json::from_str(raw) { report(&app, account, update); }
+                if let Ok(update) = serde_json::from_str(raw) {
+                    if matches!(update, Report::Rotom { .. }) == cockpit.is_some() { report(&app, account, update); }
+                }
             }
             Ok(())
         }));

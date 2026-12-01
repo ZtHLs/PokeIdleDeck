@@ -4,7 +4,7 @@ use windows_core::PCWSTR;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, FILETIME},
     System::{
-        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX, PROCESS_MEMORY_COUNTERS_EX2},
         Threading::{GetActiveProcessorCount, GetProcessTimes, OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ},
     },
 };
@@ -13,6 +13,7 @@ use windows_sys::Win32::{
 pub struct Usage {
     cpu_percent: f64,
     ram_mib: u64,
+    private_ram_mib: Option<u64>,
     gpu_percent: Option<f64>,
 }
 
@@ -20,7 +21,7 @@ fn clock(time: FILETIME) -> u64 {
     (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
 }
 
-fn process(pid: u32) -> Option<(u64, usize, Instant)> {
+fn process(pid: u32) -> Option<(u64, usize, Option<usize>, Instant)> {
     let moment = Instant::now();
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid);
@@ -28,12 +29,19 @@ fn process(pid: u32) -> Option<(u64, usize, Instant)> {
         let (mut created, mut exited, mut kernel, mut user) =
             (mem::zeroed(), mem::zeroed(), mem::zeroed(), mem::zeroed());
         let has_time = GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) != 0;
-        let mut memory: PROCESS_MEMORY_COUNTERS = mem::zeroed();
+        let mut memory: PROCESS_MEMORY_COUNTERS_EX2 = mem::zeroed();
         let size = mem::size_of_val(&memory) as u32;
         memory.cb = size;
-        let has_memory = K32GetProcessMemoryInfo(handle, &mut memory, size) != 0;
+        let pointer = (&mut memory as *mut PROCESS_MEMORY_COUNTERS_EX2).cast();
+        let private = (K32GetProcessMemoryInfo(handle, pointer, size) != 0)
+            .then_some(memory.PrivateWorkingSetSize);
+        let has_memory = private.is_some() || {
+            let size = mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+            memory.cb = size;
+            K32GetProcessMemoryInfo(handle, pointer, size) != 0
+        };
         CloseHandle(handle);
-        (has_time || has_memory).then_some((clock(kernel) + clock(user), memory.WorkingSetSize, moment))
+        (has_time || has_memory).then_some((clock(kernel) + clock(user), memory.WorkingSetSize, private, moment))
     }
 }
 
@@ -104,10 +112,12 @@ pub fn measure<const N: usize>(pids: [Vec<u32>; N]) -> [Option<Usage>; N] {
         if account.is_empty() { return None; }
         let mut cpu = 0.0;
         let mut bytes = 0usize;
-        for (pid, (time, memory, sampled_at)) in &final_samples {
+        let mut private_bytes = Some(0usize);
+        for (pid, (time, memory, private, sampled_at)) in &final_samples {
             if !account.contains(pid) { continue; }
             bytes = bytes.saturating_add(*memory);
-            if let Some((before, _, started_at)) = initial.get(pid) {
+            private_bytes = private_bytes.zip(*private).map(|(total, sample)| total.saturating_add(sample));
+            if let Some((before, _, _, started_at)) = initial.get(pid) {
                 let ticks = sampled_at.duration_since(*started_at).as_secs_f64() * 10_000_000.0;
                 if ticks > 0.0 { cpu += time.saturating_sub(*before) as f64 / ticks; }
             }
@@ -120,6 +130,7 @@ pub fn measure<const N: usize>(pids: [Vec<u32>; N]) -> [Option<Usage>; N] {
             engines.into_values().fold(0.0_f64, f64::max).min(100.0)
         });
         Some(Usage { cpu_percent: (cpu * 100.0 / cpus).min(100.0),
-            ram_mib: (bytes / (1024 * 1024)) as u64, gpu_percent })
+            ram_mib: (bytes / (1024 * 1024)) as u64,
+            private_ram_mib: private_bytes.map(|bytes| (bytes / (1024 * 1024)) as u64), gpu_percent })
     })
 }
