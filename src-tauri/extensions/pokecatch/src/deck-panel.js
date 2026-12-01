@@ -35,7 +35,11 @@
     goalInput.step = '1';
     goalInput.placeholder = 'Sem limite';
     goalInput.style.width = '8em';
-    goalLabel.append(goalInput);
+    const goalHint = document.createElement('small');
+    goalHint.id = 'weekly-goal-range';
+    goalHint.style.display = 'block';
+    goalInput.setAttribute('aria-describedby', goalHint.id);
+    goalLabel.append(goalInput, goalHint);
     panel.querySelector('.controls').before(goalLabel);
     shadow.append(style, panel);
     root.append(host);
@@ -93,6 +97,15 @@ async function initialize() {
       wasRunning = Boolean(response.running);
       previousTrainer = response.trainerName;
     }
+    const known = Number.isSafeInteger(response?.caught) && Number.isSafeInteger(response?.pending);
+    goalInput.disabled = !known || response.pending === 0 || Boolean(response.checking);
+    if (known) {
+      goalInput.min = String(response.caught + 1);
+      goalInput.max = String(response.caught + response.pending);
+    }
+    goalHint.textContent = !known ? 'Aguardando o Top Catch.' : response.pending
+      ? `Meta disponível: ${goalInput.min} a ${goalInput.max} espécies.`
+      : 'Todas as espécies liberadas já estão confirmadas.';
     const stopping = Boolean(response?.stopping);
     const busy = response?.checking || response?.running;
     el('start').disabled = !response?.ready || busy;
@@ -143,7 +156,10 @@ async function initialize() {
   goalInput.addEventListener('change', () => {
     if (wasRunning && goalInput.reportValidity()) {
       const goal = goalInput.value === '' ? null : goalInput.valueAsNumber;
-      globalThis.idleDeckCatchRequest({action: 'goal', goal}, render);
+      globalThis.idleDeckCatchRequest({action: 'goal', goal}, response => {
+        if (response.error) show(response.error);
+        else render(response);
+      });
     }
   });
   for (const action of ['start', 'stop', 'refresh']) el(action).addEventListener('click', () => send(action));

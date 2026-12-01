@@ -5,7 +5,7 @@
 ## Novidades da versão 3.0.1
 
 - No topo, Configurações e Logs ficam junto às contas. Em janelas largas, a navegação divide a linha com o título.
-- No painel PokeCatch, informe uma **Meta semanal desta sessão** antes de iniciar ou edite o campo durante a execução. Confirme a edição com Tab ou clicando fora do campo. Se o Top Catch já marca 80 espécies e a meta é 100, faltam 20. Quando o total semanal chega à meta, o Deck encerra a fila de hunts. Os arremessos do próprio jogo seguem a configuração do VIP. Deixe o campo vazio para percorrer todas as hunts liberadas.
+- No painel PokeCatch, informe uma **Meta semanal desta sessão** antes de iniciar ou edite o campo durante a execução. Confirme a edição com Tab ou clicando fora do campo. Se o Top Catch já marca 80 espécies e a meta é 100, faltam 20. O mínimo é o total semanal confirmado mais um. O máximo é esse total somado às espécies distintas ainda acessíveis nas hunts liberadas. O painel mostra o intervalo disponível. Quando o total semanal chega à meta, o Deck encerra a fila de hunts. Os arremessos do próprio jogo seguem a configuração do VIP. Deixe o campo vazio para percorrer todas as hunts liberadas.
 - Em Configurações, **Anti-AFK do Discord** ativa um recurso local do Windows. Enquanto o Deck estiver aberto, ele verifica a última entrada a cada 30 segundos. Após 90 segundos de inatividade, envia um evento de mouse com deslocamento zero. A opção começa desligada a cada abertura. A exibição da presença depende do cliente do Discord e da integração do Spotify.
 
 ## Comece sua jornada

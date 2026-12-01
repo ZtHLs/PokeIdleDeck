@@ -721,6 +721,10 @@
           session.mapCount = session.progress.count;
           queue = queueFor(session);
         }
+        if (sessionClock?.goal > session.progress.count + queue.pending) {
+          updateStatus(session, queue, {message: 'A meta ultrapassa as espécies liberadas. Escolha outra meta.'});
+          return;
+        }
         const target = queue.target;
         if (!target) {
           updateStatus(session, queue);
@@ -786,6 +790,17 @@
     }
   }
 
+  function goalError(goal, caught, pending) {
+    if (goal == null) return '';
+    if (!Number.isSafeInteger(caught) || !Number.isSafeInteger(pending)) return 'Aguarde a leitura do Top Catch e das hunts.';
+    if (!pending) return 'Todas as espécies liberadas já estão confirmadas.';
+    const maximum = caught + pending;
+    if (!Number.isSafeInteger(goal) || goal <= caught || goal > maximum) {
+      return `Escolha uma meta entre ${caught + 1} e ${maximum} espécies.`;
+    }
+    return '';
+  }
+
   function goalReached(session) {
     return sessionClock?.goal != null && sessionClock.account === session.account &&
       session.progress.count >= sessionClock.goal;
@@ -812,13 +827,20 @@
       await navigator.locks.request('weekly-catch-session', {ifAvailable: true}, async lock => {
         signal.throwIfAborted();
         if (!lock) throw new Error('Já existe uma sessão de captura semanal em outra aba do jogo.');
-        const session = await inspect(signal, {force: action === 'refresh'});
+        const session = await inspect(signal, {force: action === 'refresh' || (starting && goal !== null)});
         lastSession = session;
         weekDeadline = session.boundary;
         const queue = queueFor(session);
         const newWeek = Boolean(previousStatus.week && previousStatus.week !== session.progress.week);
         updateStatus(session, queue, {message: newWeek && queue.target ? 'Nova semana detectada. Fila recalculada.' : undefined});
-        if (starting && !stopAtGoal(session) && queue.target) {
+        if (starting) {
+          const error = goalError(clock.goal, session.progress.count, queue.pending);
+          if (error) {
+            status.message = error;
+            return;
+          }
+        }
+        if (starting && queue.target) {
           status = {...status, running: true, ready: false};
           await run(session, signal);
         }
@@ -852,17 +874,18 @@
         sessionCaptures: clock?.captures ?? 0, sessionStartedAt: clock?.startedAt, sessionEndedAt: clock?.endedAt});
     };
     const goal = request.goal ?? null;
-    if ((request.action === 'goal' || request.action === 'start') &&
-        goal !== null && (!Number.isSafeInteger(goal) || goal < 1)) {
-      respond({...status, error: 'Informe uma meta inteira positiva.'});
-      return;
+    if ((request.action === 'goal' || request.action === 'start') && goal !== null) {
+      const session = lastSession?.account === liveAccount() ? lastSession : null;
+      const error = goalError(goal, session?.progress.count, session ? queueFor(session).pending : undefined);
+      if (error) {
+        respond({...status, error});
+        return;
+      }
     }
     if (request.action === 'goal') {
       if (job && sessionClock && sessionClock.endedAt == null && sessionClock.account === liveAccount()) {
         sessionClock.goal = goal;
-        if (lastSession && goalReached(lastSession)) {
-          job.abort(new Error(`Meta atingida: ${lastSession.progress.count} espécies no Top Catch.`));
-        }
+
       }
       respondStatus();
       return;
