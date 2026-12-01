@@ -1,6 +1,6 @@
 # PokeIdleDECK
 
-**Quatro treinadores, um painel.** PokeIdleDECK é um aplicativo Windows para abrir o [PokéIdle](https://pokeidle.io/app) em até quatro sessões independentes. Cada treinador tem seu próprio perfil do WebView2, com login, cookies, armazenamento e preferências de extensões separados.
+**Quatro contas, um painel.** PokeIdleDECK é um aplicativo Windows para abrir o [PokéIdle](https://pokeidle.io/app) em até quatro sessões independentes. Cada conta tem seu próprio perfil, com login, cookies, armazenamento e preferências de extensões separados.
 
 ## Comece sua jornada
 
