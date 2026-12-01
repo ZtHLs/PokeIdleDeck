@@ -2,18 +2,16 @@
 
 **Quatro contas, um painel.** PokeIdleDECK é um aplicativo Windows para abrir o [PokéIdle](https://pokeidle.io/app) em até quatro sessões independentes. Cada conta tem seu próprio perfil, com login, cookies, armazenamento e preferências de extensões separados.
 
-## Novidades da versão 3.0.1
-
-- No topo, Configurações e Logs ficam junto às contas. Em janelas largas, a navegação divide a linha com o título.
-- No painel PokeCatch, informe uma **Meta semanal desta sessão** antes de iniciar ou edite o campo durante a execução. Confirme a edição com Tab ou clicando fora do campo. Se o Top Catch já marca 80 espécies e a meta é 100, faltam 20. O mínimo é o total semanal confirmado mais um. O máximo é esse total somado às espécies distintas ainda acessíveis nas hunts liberadas. O painel mostra o intervalo disponível. Quando o total semanal chega à meta, o Deck encerra a fila de hunts. Os arremessos do próprio jogo seguem a configuração do VIP. Deixe o campo vazio para percorrer todas as hunts liberadas.
-- Em Configurações, **Anti-AFK do Discord** ativa um recurso local do Windows. Enquanto o Deck estiver aberto, ele verifica a última entrada a cada 30 segundos. Após 90 segundos de inatividade, envia um evento de mouse com deslocamento zero. A opção começa desligada a cada abertura. A exibição da presença depende do cliente do Discord e da integração do Spotify.
-
 ## Comece sua jornada
 
 1. Baixe o [PokeIdleDECK.exe](./PokeIdleDECK.exe) deste repositório privado e abra o arquivo.
 2. Em **Configurações**, escolha um espaço de 1 a 4 e salve as extensões que deseja usar.
 3. Clique em **Abrir** e entre no PokéIdle pelo próprio jogo. Use um espaço diferente para cada treinador. Depois do primeiro login identificado, **Retomar conta** reabre o perfil do último treinador salvo no aplicativo.
 4. Use as quatro abas do topo para alternar entre as contas. Os nomes são identificados ao conectar. Em **Configurações**, os pontos verdes mostram as sessões que seguem abertas, e **Encerrar sessão** libera os recursos daquele perfil.
+
+No PokeCatch, a meta da sessão pode ser editada entre o total semanal confirmado mais um e o máximo alcançável nas hunts liberadas. Deixe o campo vazio para seguir sem limite.
+
+Para manter o Anti-AFK ativo na bandeja, ligue **Anti-AFK do Discord** em Configurações e minimize a janela. O processo do Deck continua verificando a inatividade do Windows a cada 30 segundos. Fechar o aplicativo encerra o recurso.
 
 A edição é para Windows 10 ou 11 de 64 bits com o [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). O executável incluído no repositório é a versão portátil. Os dados das contas ficam no perfil local do aplicativo.
 
