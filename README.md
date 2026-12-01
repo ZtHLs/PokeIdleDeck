@@ -11,8 +11,6 @@
 
 No PokeCatch, a meta da sessão pode ser editada entre o total semanal confirmado mais um e o máximo alcançável nas hunts liberadas. Deixe o campo vazio para seguir sem limite.
 
-Para manter o Anti-AFK ativo na bandeja, ligue **Anti-AFK do Discord** em Configurações e minimize a janela. O processo do Deck continua verificando a inatividade do Windows a cada 30 segundos. Fechar o aplicativo encerra o recurso.
-
 A edição é para Windows 10 ou 11 de 64 bits com o [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). O executável incluído no repositório é a versão portátil. Os dados das contas ficam no perfil local do aplicativo.
 
 ## Gerar ou instalar
