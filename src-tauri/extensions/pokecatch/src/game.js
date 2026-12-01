@@ -709,6 +709,7 @@
           await refresh(true);
           return;
         }
+        if (stopAtGoal(session)) return;
         session.currentLevel = trainerLevel();
         let queue = queueFor(session);
         if (!queue.target && (session.currentLevel !== session.mapLevel ||
@@ -743,6 +744,7 @@
         const waiting = 'Aguardando uma nova espécie no Top Catch.';
         while (!confirmed()) {
           check();
+          if (stopAtGoal(session)) return;
           const now = Date.now();
           if (now >= session.boundary) {
             await refresh(true);
@@ -759,6 +761,7 @@
             if (ping.name && ping.count === session.progress.count + 1 && !session.progress.caught.has(ping.name)) {
               session.progress.caught.add(ping.name);
               session.progress.count = ping.count;
+              if (stopAtGoal(session)) return;
               session.checkedAt = now;
               queue = queueFor(session);
               if (confirmed()) break;
@@ -783,10 +786,21 @@
     }
   }
 
-  function startJob(action) {
+  function goalReached(session) {
+    return sessionClock?.goal != null && sessionClock.account === session.account &&
+      session.progress.count >= sessionClock.goal;
+  }
+
+  function stopAtGoal(session) {
+    if (!goalReached(session)) return false;
+    updateStatus(session, queueFor(session), {message: `Meta atingida: ${session.progress.count} espécies no Top Catch.`});
+    return true;
+  }
+
+  function startJob(action, goal = null) {
     const previousStatus = status;
     const starting = action === 'start';
-    const clock = starting ? {account: liveAccount(), startedAt: Date.now(), captures: 0} : null;
+    const clock = starting ? {account: liveAccount(), startedAt: Date.now(), captures: 0, goal} : null;
     if (clock) sessionClock = clock;
     job = new AbortController();
     const {signal} = job;
@@ -804,7 +818,7 @@
         const queue = queueFor(session);
         const newWeek = Boolean(previousStatus.week && previousStatus.week !== session.progress.week);
         updateStatus(session, queue, {message: newWeek && queue.target ? 'Nova semana detectada. Fila recalculada.' : undefined});
-        if (starting && queue.target) {
+        if (starting && !stopAtGoal(session) && queue.target) {
           status = {...status, running: true, ready: false};
           await run(session, signal);
         }
@@ -837,6 +851,22 @@
       respond({...status, ...hunt, trainerName, trainerLevel: levelForPanel(account), pokemonLevel: wildLevelForPanel(account, hunt),
         sessionCaptures: clock?.captures ?? 0, sessionStartedAt: clock?.startedAt, sessionEndedAt: clock?.endedAt});
     };
+    const goal = request.goal ?? null;
+    if ((request.action === 'goal' || request.action === 'start') &&
+        goal !== null && (!Number.isSafeInteger(goal) || goal < 1)) {
+      respond({...status, error: 'Informe uma meta inteira positiva.'});
+      return;
+    }
+    if (request.action === 'goal') {
+      if (job && sessionClock && sessionClock.endedAt == null && sessionClock.account === liveAccount()) {
+        sessionClock.goal = goal;
+        if (lastSession && goalReached(lastSession)) {
+          job.abort(new Error(`Meta atingida: ${lastSession.progress.count} espécies no Top Catch.`));
+        }
+      }
+      respondStatus();
+      return;
+    }
     if (request.action === 'status') {
       if (!job && weekDeadline && Date.now() >= weekDeadline && Date.now() - lastInspection >= 30000) startJob('refresh');
       respondStatus();
@@ -862,7 +892,7 @@
     const waitingForWeek = sameSession && status.completed && Date.now() < weekDeadline;
     if (!job && (request.action === 'refresh' || (!waitingForWeek &&
         (request.action !== 'inspect' || !sameSession || Date.now() - lastInspection >= 30000)))) {
-      startJob(request.action);
+      startJob(request.action, goal);
     }
     respondStatus();
   };

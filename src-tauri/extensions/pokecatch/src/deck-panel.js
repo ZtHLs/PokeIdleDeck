@@ -27,6 +27,16 @@
     const panel = document.createElement('main');
     panel.className = 'catch-panel';
     panel.innerHTML = "\n    <header class=\"identity\">\n      \n      <h1>PokeCatch [SEMANAL]</h1>\n    </header>\n    <p id=\"progress\" class=\"muted\" hidden></p>\n    <progress id=\"region-progress\" aria-label=\"Espécies confirmadas na região da fila\" hidden></progress>\n    <dl id=\"session-details\" hidden>\n      <div id=\"session-trainer\" class=\"session-row\" hidden>\n        <dt id=\"trainer-identity\" hidden><span id=\"trainer-name\"></span> <span id=\"trainer-arrow\" aria-hidden=\"true\" hidden>→</span></dt>\n        <dd id=\"trainer-level-detail\" hidden>NV: <span id=\"trainer-level\"></span></dd>\n      </div>\n      <div class=\"session-row\">\n        <dt>Capturas na sessão:</dt>\n        <dd id=\"session-captures\">0</dd>\n      </div>\n      <div class=\"session-clock\"><dt>Tempo de sessão</dt><dd id=\"session-time\">00:00:00</dd></div>\n    </dl>\n    <div id=\"status\" class=\"status\" role=\"status\">\n      <p id=\"status-message\"></p>\n      <p id=\"hunt-context\" class=\"muted\" hidden></p>\n    </div>\n    <div class=\"controls\">\n      <button id=\"start\" class=\"primary\" type=\"button\" disabled>Começar progresso</button>\n      <button id=\"stop\" type=\"button\" disabled>Parar progresso</button>\n      <button id=\"refresh\" type=\"button\" disabled>Recarregar sessão</button>\n    </div>\n  ";
+    const goalLabel = document.createElement('label');
+    goalLabel.textContent = 'Meta semanal desta sessão ';
+    const goalInput = document.createElement('input');
+    goalInput.type = 'number';
+    goalInput.min = '1';
+    goalInput.step = '1';
+    goalInput.placeholder = 'Sem limite';
+    goalInput.style.width = '8em';
+    goalLabel.append(goalInput);
+    panel.querySelector('.controls').before(goalLabel);
     shadow.append(style, panel);
     root.append(host);
     show(true);
@@ -46,6 +56,8 @@ async function initialize() {
   let reading = false;
   let commandPending = false;
   let commandVersion = 0;
+  let previousTrainer;
+  let wasRunning = false;
   function render(response) {
     const message = response?.error ?? response?.message ?? 'Recarregue a aba para conectar a extensão.';
     if (el('status-message').textContent !== message) show(message);
@@ -75,6 +87,12 @@ async function initialize() {
     el('trainer-level').textContent = hasTrainerLevel ? trainerLevel.toLocaleString('pt-BR') : '';
     el('session-captures').textContent = (response?.sessionCaptures ?? 0).toLocaleString('pt-BR');
     el('session-time').textContent = sessionDuration(response?.sessionStartedAt, response?.sessionEndedAt);
+    if (response && ((previousTrainer && response.trainerName !== previousTrainer) ||
+        (wasRunning && !response.running && !response.checking))) goalInput.value = '';
+    if (response) {
+      wasRunning = Boolean(response.running);
+      previousTrainer = response.trainerName;
+    }
     const stopping = Boolean(response?.stopping);
     const busy = response?.checking || response?.running;
     el('start').disabled = !response?.ready || busy;
@@ -97,6 +115,8 @@ async function initialize() {
     el('progress').hidden = !progress;
   }
   async function send(action) {
+    if (['start', 'goal'].includes(action) && !goalInput.reportValidity()) return;
+    const goal = goalInput.value === '' ? null : goalInput.valueAsNumber;
     const poll = action === 'status';
     if (commandPending || (poll && reading)) return;
     if (poll) {
@@ -110,7 +130,7 @@ async function initialize() {
     }
     const version = commandVersion;
     try {
-      const response = await new Promise(resolve => globalThis.idleDeckCatchRequest({action}, resolve));
+      const response = await new Promise(resolve => globalThis.idleDeckCatchRequest({action, goal}, resolve));
       if (version === commandVersion) render(response);
     } catch {
       if (version === commandVersion) render(null);
@@ -120,6 +140,12 @@ async function initialize() {
     }
   }
 
+  goalInput.addEventListener('change', () => {
+    if (wasRunning && goalInput.reportValidity()) {
+      const goal = goalInput.value === '' ? null : goalInput.valueAsNumber;
+      globalThis.idleDeckCatchRequest({action: 'goal', goal}, render);
+    }
+  });
   for (const action of ['start', 'stop', 'refresh']) el(action).addEventListener('click', () => send(action));
   await send('inspect');
   let pollTimer;

@@ -1,6 +1,6 @@
 [package]
 name = "pokeidle-deck"
-version = "3.0.0"
+version = "3.0.1"
 description = "PokeIdle Deck - Quatro perfis independentes para PokeIdle no Windows"
 authors = ["PokeIdle Deck"]
 license = "MIT"
@@ -28,6 +28,8 @@ webview2-com = "0.39.1"
 windows-core = "0.62.2"
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_System_SystemInformation",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Power",
   "Win32_System_ProcessStatus",

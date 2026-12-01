@@ -3,6 +3,7 @@
 mod extensions;
 mod telemetry;
 mod activity;
+mod presence;
 
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, fs, path::PathBuf, sync::Mutex};
@@ -108,7 +109,7 @@ fn browser_args(economy: bool, account: &Account) -> &'static str {
 fn layout(app: &AppHandle, deck: &mut Deck) -> tauri::Result<()> {
     let Some(window) = app.get_window("deck") else { return Ok(()); };
     let size = window.inner_size()?.to_logical::<f64>(window.scale_factor()?);
-    let header = if size.width <= COMPACT_WIDTH { COMPACT_HEADER } else { HEADER };
+    let header = if size.width >= 1080.0 { 106.0 } else if size.width <= COMPACT_WIDTH { COMPACT_HEADER } else { HEADER };
     let game_size = LogicalSize::new(size.width, (size.height - header).max(1.0));
     let mut dashboard_size = size;
     if deck.selected.is_some() { dashboard_size.height = header; }
@@ -432,8 +433,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
 fn main() {
     let result = tauri::Builder::default()
+        .manage(presence::Presence::default())
         .setup(setup)
-        .invoke_handler(tauri::generate_handler![get_deck, clear_journal, save_account, select_account, close_account, account_tool, account_usage])
+        .invoke_handler(tauri::generate_handler![presence::discord_activity, get_deck, clear_journal, save_account, select_account, close_account, account_tool, account_usage])
         .build(tauri::generate_context!());
     match result {
         Ok(app) => app.run(|app, event| {

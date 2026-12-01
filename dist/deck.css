@@ -36,10 +36,10 @@ nav .account-tab[aria-current="page"] { border-color: var(--accent); background:
 .tab-number { color: var(--accent); font-weight: 750; font-size: 11px; }
 .nav-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: #63718a; }
 .account-tab[data-active="true"] .nav-dot { background: var(--green); }
-nav .settings-tab { margin-left: auto; }
+nav .settings-tab { margin-left: 4px; }
 .utility-label { display: inline-flex; gap: 5px; align-items: center; }
 .actions button { font-size: 12px; padding: 3px 9px; }
-#close-active { margin-left: auto; color: #ffb7c3; background: #382537; border-color: #724653; }
+#close-active { margin-left: 4px; color: #ffb7c3; background: #382537; border-color: #724653; }
 #status { display: block; min-height: 14px; margin-top: 2px; color: var(--muted); font-size: 11px; line-height: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #status[data-error="true"] { color: #ffb7c3; }
 main { max-width: 1160px; margin: 0 auto; padding: 20px 24px 24px; }
@@ -47,6 +47,7 @@ main { max-width: 1160px; margin: 0 auto; padding: 20px 24px 24px; }
 h2 { margin: 0; font-size: 23px; letter-spacing: -.025em; }
 .page-heading p { margin: 4px 0 0; color: var(--muted); }
 #measure { color: #c5e8ff; background: #18354d; border-color: #3d6583; }
+.presence-setting { display: block; margin: 10px 0; }
 #accounts { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 13px; }
 [data-slot="0"] { --accent: #71c6ff; --tint: #203b54; }
 [data-slot="1"] { --accent: #8de1ae; --tint: #213e39; }
@@ -91,6 +92,17 @@ footer { flex-wrap: wrap; }
 .resume p { margin: 0; font-weight: 680; overflow-wrap: anywhere; }
 .resume button { margin-left: auto; flex: none; background: #82cefc; color: #152631; border-color: #82cefc; font-weight: 690; }
 
+
+@media (min-width: 1080px) {
+  header { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; gap: 4px 18px; padding: 6px 16px; }
+  .brand { gap: 7px; }
+  .mark { width: 28px; height: 28px; }
+  h1 { font-size: 21px; }
+  .mode { margin-left: 0; }
+  nav, .actions, #status { margin: 0; }
+  .actions, #status { grid-column: 1 / -1; }
+}
+#status:empty { display: none; }
 
 @media (max-width: 660px) {
   header, main { padding-inline: 13px; }

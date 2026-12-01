@@ -21,6 +21,24 @@ let current;
 let page = 'settings';
 let busy = false;
 
+const discordActivity = get('discord-activity');
+discordActivity.disabled = true;
+invoke('discord_activity').then(enabled => {
+  discordActivity.checked = enabled;
+  discordActivity.disabled = false;
+}).catch(error => notice(String(error), true));
+discordActivity.addEventListener('change', async () => {
+  discordActivity.disabled = true;
+  try {
+    discordActivity.checked = await invoke('discord_activity', {enabled: discordActivity.checked});
+  } catch (error) {
+    discordActivity.checked = !discordActivity.checked;
+    notice(String(error), true);
+  } finally {
+    discordActivity.disabled = false;
+  }
+});
+
 function button(text, click) {
   const element = document.createElement('button');
   element.type = 'button';
