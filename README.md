@@ -42,11 +42,11 @@ O login é feito diretamente no jogo em cada perfil. O Google pode bloquear a au
 
 ## Logs de atividade
 
-Os cartões mostram o treinador, o mapa e a hunt da sessão. A aba **Logs** reúne shinies, drops raros da Outland e capturas com nota maior que 3,500. Os registros incluem data, hora local, conta, mapa, hunt e o nível quando informado pelo jogo. As capturas incluem a nota quando disponível. O filtro permite ver uma conta por vez, e o painel indica as extensões habilitadas e em execução. Até 120 registros são salvos ao encerrar o aplicativo.
+Os cartões mostram o treinador, o mapa, a hunt e o Pokémon selvagem com o nível do encontro quando o jogo o informa. A aba **Logs** reúne shinies, drops raros da Outland e capturas com nota maior que 3,500. Avistamentos em Cerulean ficam fora do histórico. Os registros incluem data, hora local, conta, mapa, hunt e o nível quando informado pelo jogo. As capturas incluem a nota quando disponível. O filtro permite ver uma conta por vez, e o painel indica as extensões habilitadas e em execução. Até 120 registros são salvos ao encerrar o aplicativo. Use **Limpar logs** para apagar o histórico de todas as contas.
 
 ## Modo de descanso
 
-O painel abre sem carregar nenhuma página do jogo. Uma conta só cria seu WebView ao ser aberta. Ao trocar de conta, abrir **Configurações** ou **Logs** ou ir para a bandeja, o PokeIdleDECK oculta a página fora de foco e desativa a exibição da cena. As sessões abertas podem continuar conectadas em segundo plano. **Encerrar sessão** fecha o WebView daquela conta, e a autenticação fica salva no perfil para a próxima abertura.
+O painel abre sem carregar nenhuma página do jogo. Uma conta só cria seu WebView ao ser aberta. Ao trocar de conta, abrir **Configurações** ou **Logs** ou ir para a bandeja, o PokeIdleDECK oculta a página fora de foco e desativa a exibição da cena. As sessões abertas continuam conectadas, e os temporizadores de segundo plano ficam liberados nos perfis com PokéCatch ou Rotom Sniper habilitado. **Encerrar sessão** fecha o WebView daquela conta, e a autenticação fica salva no perfil para a próxima abertura.
 
 Cada conta inicia com Modo Economia e Modo Otimizado no jogo. O WebView2 recebe uma meta de memória baixa para páginas ocultas e sessões em Economia ou Ultra Economia. O aplicativo também escolhe a política de temporizadores do navegador conforme o hardware.
 

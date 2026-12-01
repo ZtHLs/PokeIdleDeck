@@ -79,6 +79,11 @@ footer { flex-wrap: wrap; }
 .journal-entry { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; }
 .journal-entry time { color: #d0dffa; font-size: 12px; font-variant-numeric: tabular-nums; }
 .page-heading select { min-width: 0; max-width: 100%; }
+.journal-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.journal-controls button { white-space: nowrap; }
+#journal-confirm { color: inherit; background: #192438; border: 1px solid var(--border); border-radius: 10px; padding: 18px; }
+#journal-confirm::backdrop { background: #080d18b3; }
+#journal-confirm .danger { color: #ffd5dc; border-color: #a75a70; }
 .resume { display: flex; align-items: center; gap: 9px; margin: 0 0 13px; padding: 9px 11px; border: 1px solid #547489; border-left: 3px solid #8bcff3; border-radius: 9px; background: linear-gradient(97deg,#28435a,#1e3146 67%,#233853); }
 .resume img { flex: none; }
 .resume div { min-width: 0; }

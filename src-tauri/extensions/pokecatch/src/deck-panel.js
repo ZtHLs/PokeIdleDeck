@@ -4,11 +4,9 @@
   const root = document.documentElement;
   let host;
   let syncPolling;
-  let exitUltra;
 
   function show(visible) {
     host.hidden = !visible;
-    exitUltra.hidden = !root.classList.contains('modo-ultra');
     if (host.hasAttribute('popover')) {
       if (visible && !host.matches(':popover-open')) host.showPopover();
       if (!visible && host.matches(':popover-open')) host.hidePopover();
@@ -29,12 +27,6 @@
     const panel = document.createElement('main');
     panel.className = 'catch-panel';
     panel.innerHTML = "\n    <header class=\"identity\">\n      \n      <h1>PokeCatch [SEMANAL]</h1>\n    </header>\n    <p id=\"progress\" class=\"muted\" hidden></p>\n    <progress id=\"region-progress\" aria-label=\"Espécies confirmadas na região da fila\" hidden></progress>\n    <dl id=\"session-details\" hidden>\n      <div id=\"session-trainer\" class=\"session-row\" hidden>\n        <dt id=\"trainer-identity\" hidden><span id=\"trainer-name\"></span> <span id=\"trainer-arrow\" aria-hidden=\"true\" hidden>→</span></dt>\n        <dd id=\"trainer-level-detail\" hidden>NV: <span id=\"trainer-level\"></span></dd>\n      </div>\n      <div class=\"session-row\">\n        <dt>Capturas na sessão:</dt>\n        <dd id=\"session-captures\">0</dd>\n      </div>\n      <div class=\"session-clock\"><dt>Tempo de sessão</dt><dd id=\"session-time\">00:00:00</dd></div>\n    </dl>\n    <div id=\"status\" class=\"status\" role=\"status\">\n      <p id=\"status-message\"></p>\n      <p id=\"hunt-context\" class=\"muted\" hidden></p>\n    </div>\n    <div class=\"controls\">\n      <button id=\"start\" class=\"primary\" type=\"button\" disabled>Começar progresso</button>\n      <button id=\"stop\" type=\"button\" disabled>Parar progresso</button>\n      <button id=\"refresh\" type=\"button\" disabled>Recarregar sessão</button>\n    </div>\n  ";
-    exitUltra = document.createElement('button');
-    exitUltra.type = 'button';
-    exitUltra.textContent = 'Sair do Ultra Economia';
-    exitUltra.style.gridColumn = '1 / -1';
-    exitUltra.addEventListener('click', () => document.getElementById('ultra-sair')?.click());
-    panel.querySelector('.controls').append(exitUltra);
     shadow.append(style, panel);
     root.append(host);
     show(true);
@@ -150,6 +142,6 @@ initialize().catch(error => { el('status-message').textContent = error.message; 
   }
 
   const observer = new MutationObserver(syncPanel);
-  observer.observe(root, {attributes: true, attributeFilter: ['data-idledeck-pokecatch', 'class']});
+  observer.observe(root, {attributes: true, attributeFilter: ['data-idledeck-pokecatch']});
   syncPanel();
 })();

@@ -43,12 +43,25 @@
     <div class="page-heading">
       <div><h2>Logs de atividade</h2>
         <p>Shinies, capturas com nota acima de 3,500 e drops raros da Outland.</p></div>
-      <select id="journal-filter" aria-label="Filtrar log por conta">
-        <option value="">Todas as contas</option>
-      </select>
+      <div class="journal-controls">
+        <select id="journal-filter" aria-label="Filtrar log por conta">
+          <option value="">Todas as contas</option>
+        </select>
+        <button type="button" id="journal-clear" disabled>Limpar logs</button>
+      </div>
     </div>
     <p id="extensions-status" role="status"></p>
     <ol id="journal"></ol>
+    <dialog id="journal-confirm" aria-labelledby="journal-confirm-title">
+      <form method="dialog">
+        <h2 id="journal-confirm-title">Limpar logs</h2>
+        <p>Apagar o histórico de todas as contas?</p>
+        <div class="journal-controls">
+          <button value="cancel" autofocus>Cancelar</button>
+          <button value="clear" class="danger">Apagar histórico</button>
+        </div>
+      </form>
+    </dialog>
   </main>
   <template id="account-template">
     <form>
@@ -58,6 +71,7 @@
         <span class="session-state"></span>
       </div>
       <p class="location" hidden></p>
+      <p class="location wild-target" hidden></p>
       <fieldset>
         <legend>Extensões</legend>
         <label><input name="hunt" type="checkbox"> PokeCatch [SEMANAL]</label>

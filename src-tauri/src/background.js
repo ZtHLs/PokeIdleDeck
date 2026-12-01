@@ -163,10 +163,11 @@
     const ultra = root.classList.contains('modo-ultra');
     const economy = root.classList.contains('modo-economia');
     const optimized = preferences?.otimizadoLigado() ?? firstLoad;
-    const signature = JSON.stringify([location.hunt, location.map, hunting, ultra, economy, optimized]);
+    const target = hunting && encounter?.pokemon ? {pokemon: encounter.pokemon, level: encounter.level} : undefined;
+    const signature = JSON.stringify([location.hunt, location.map, hunting, ultra, economy, optimized, target]);
     if (contextSignature === signature) return;
     contextSignature = signature;
-    report('context', {...location, hunting, ultra, economy, optimized});
+    report('context', {...location, hunting, ultra, economy, optimized, target});
   }
 
   function markCombat() {
@@ -208,9 +209,20 @@
     if (trainer) report('event', {event, ...where, ...data});
   }
 
+  function trackEncounter(pokemon, level, slot) {
+    pokemon = clean(pokemon);
+    if (!trainer || position.noCentro || (!pokemon && slot == null)) return;
+    const sameSlot = slot == null || encounter?.slot == null || String(slot) === String(encounter.slot);
+    const previous = sameSlot && (!pokemon || !encounter?.pokemon || encounter.pokemon === pokemon)
+      ? encounter : undefined;
+    encounter = {pokemon: pokemon ?? previous?.pokemon, level: number(level) ?? previous?.level,
+      slot: slot ?? previous?.slot};
+    publishContext();
+  }
+
   function seen(slot, name, level) {
     name = clean(name);
-    if (!name || !trainer) return;
+    if (!name || !trainer || position.noCentro) return;
     const identity = name + '|' + level;
     if (slot != null && sightings.get(slot) === identity) return;
     if (slot != null) {
@@ -274,7 +286,7 @@
       const known = outlandItems.get(Number(drop.itemId));
       if (!known && !customDrop.test(name ?? '') && !/^(?:raro|lend[aá]ri[oa]|m[ií]tic[oa]|rare|legendary|mythical)$/i.test(drop.raridade ?? '')) continue;
       const pokemon = clean(item.nome);
-      const matched = encounter?.pokemon === pokemon;
+      const matched = pokemon && encounter?.pokemon === pokemon;
       log('outland_drop', {item: name ?? known, quantity: number(drop.qtd), pokemon,
         level: number(item.level ?? item.nivel ?? item.nv) ?? (matched ? encounter.level : undefined)});
     }
@@ -306,9 +318,11 @@
     if (!kind) return;
     if (kind === 'batalha') {
       markCombat();
-      if (!/"(?:hunt|levelup|capturado|spawn|bola|morte)"/.test(text)) return;
+      if (!/"(?:hunt|levelup|capturado|spawn|bola|morte|fugiu)"/.test(text)) return;
     }
-    if (kind === 'campo' && !/"sh"\s*:\s*(?:true|1)(?!\d)|"fora"\s*:\s*\[[^\]]/.test(text)) return;
+    const needsEncounterDetails = encounter?.slot != null && (!encounter.pokemon || encounter.level == null);
+    if (kind === 'campo' && !needsEncounterDetails
+      && !/"(?:sh|centro)"\s*:\s*(?:true|1)(?!\d)|"fora"\s*:\s*\[[^\]]/.test(text)) return;
     if (kind === 'estado' && !/"(?:huntSlug|noCentro|casa|boss|safari|mistico)"\s*:/.test(text)
       && (!pendingScores.size || !text.includes('"pokemons"'))) return;
     let packet;
@@ -335,13 +349,19 @@
       updatePosition(packet.estado);
       resolveScores(packet.estado);
     } else if (kind === 'campo' || kind === 'campo.init') {
-      if (kind === 'campo.init' && (packet.centro || packet.casa)) {
-        updatePosition({noCentro: Boolean(packet.centro), casa: packet.casa ? {dentro: true} : null});
+      if (packet.centro || (kind === 'campo.init' && packet.casa)) {
+        updatePosition({noCentro: Boolean(packet.centro), casa: packet.casa ? {dentro: true} : null,
+          boss: null, safari: null, mistico: null});
         return;
       }
       for (const slot of packet.fora ?? []) sightings.delete(slot);
       for (const mob of packet.mobs ?? []) {
-        if (mob.sh && mob.n && mob.nv && !mob.tr && !mob.dn && !mob.bn && mob.ti == null) seen(mob.s, mob.n, mob.nv);
+        if (!mob.n || !mob.nv || mob.tr || mob.dn || mob.bn || mob.ti != null) continue;
+        if (needsEncounterDetails && String(mob.s) === String(encounter.slot)
+          && (!encounter.pokemon || clean(mob.n) === encounter.pokemon)) {
+          trackEncounter(mob.n, mob.nv, mob.s);
+        }
+        if (mob.sh) seen(mob.s, mob.n, mob.nv);
       }
     } else {
       for (const item of packet.ev ?? []) {
@@ -353,12 +373,18 @@
         } else if (item.k === 'levelup' && item.quem === 'treinador') {
           identify(trainer?.name, item.level);
         } else if (item.k === 'capturado') {
+          if (item.levelSelvagem) trackEncounter(item.pokemon?.nome, item.levelSelvagem, item.slot);
           capture(item);
         } else if (item.k === 'morte') {
+          if (item.quem === 'selvagem') trackEncounter(item.nome, item.level ?? item.nivel ?? item.nv, item.slot);
           rareDrops(item);
+        } else if (item.k === 'fugiu') {
+          trackEncounter(item.nome, item.level ?? item.nivel ?? item.nv, item.slot);
         } else if (item.k === 'spawn' || item.k === 'bola') {
-          if (item.k === 'spawn') encounter = {pokemon: clean(item.nome), level: number(item.level ?? item.nivel ?? item.nv)};
-          if (item.shiny) seen(item.slot, item.nome, item.level ?? item.nivel);
+          if (item.quem === 'jogador' || item.quem === 'treinador') continue;
+          const level = item.level ?? item.nivel ?? item.nv;
+          trackEncounter(item.nome, level, item.slot);
+          if (item.shiny) seen(item.slot, item.nome, level);
         }
       }
     }
@@ -417,6 +443,21 @@
     for (const id of ['tr-nick', 'tr-level']) {
       const element = document.getElementById(id);
       if (element) observer.observe(element, {childList: true, characterData: true, subtree: true});
+    }
+    const fainted = document.getElementById('caidos-lista');
+    if (fainted) {
+      new MutationObserver(records => {
+        if (!encounter?.pokemon || encounter.level != null || Date.now() - lastCombat >= 30000) return;
+        for (const record of records) {
+          for (const row of record.addedNodes) {
+            const label = row.querySelector?.('.caido-quem');
+            const level = label?.querySelector('b')?.textContent;
+            if (!level || clean(label.textContent.slice(0, -level.length)) !== encounter.pokemon) continue;
+            if (encounter.slot != null && String(encounter.slot) !== row.dataset.slot) continue;
+            trackEncounter(encounter.pokemon, level.replace(/^\s*(?:nv|lv)\.?\s*/i, ''), encounter.slot);
+          }
+        }
+      }).observe(fainted, {childList: true});
     }
     ultraRequested = root.hasAttribute('data-idledeck-pokecatch');
     activateUltra();

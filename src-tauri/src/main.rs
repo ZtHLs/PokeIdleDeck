@@ -100,8 +100,9 @@ fn detect_economy() -> bool {
     cores <= 4 || (has_memory && (total <= 9 * 1024 * 1024 * 1024 || available < 1536 * 1024 * 1024))
 }
 
-fn browser_args(economy: bool) -> &'static str {
-    if economy { ECONOMY_FLAGS } else { STANDARD_FLAGS }
+fn browser_args(economy: bool, account: &Account) -> &'static str {
+    // The game and the sniper cockpit share this profile and must use the same arguments.
+    if economy && !account.hunt && !account.rotom { ECONOMY_FLAGS } else { STANDARD_FLAGS }
 }
 
 fn layout(app: &AppHandle, deck: &mut Deck) -> tauri::Result<()> {
@@ -199,6 +200,16 @@ fn get_deck(webview: Webview, app: AppHandle, state: State<Mutex<Deck>>) -> Resu
 }
 
 #[tauri::command]
+fn clear_journal(webview: Webview, app: AppHandle, state: State<Mutex<Deck>>) -> Result<Snapshot, String> {
+    require_dashboard(&webview)?;
+    let mut deck = state.lock().map_err(message)?;
+    let empty = VecDeque::new();
+    activity::write_journal(&app, &empty)?;
+    deck.journal = empty;
+    Ok(snapshot(&app, &deck))
+}
+
+#[tauri::command]
 async fn save_account(
     webview: Webview, app: AppHandle, state: State<'_, Mutex<Deck>>, index: usize, account: Account,
 ) -> Result<Snapshot, String> {
@@ -237,7 +248,7 @@ fn game_view(app: &AppHandle, index: usize, account: &Account, economy: bool) ->
         WebviewBuilder::new(account_view(index), WebviewUrl::External("about:blank".parse().unwrap()))
             .data_directory(profile)
             .browser_extensions_enabled(true)
-            .additional_browser_args(browser_args(economy))
+            .additional_browser_args(browser_args(economy, account))
             .initialization_script(BACKGROUND)
             .focused(false),
         game_position(),
@@ -322,7 +333,7 @@ async fn account_tool(
         "hunt" if account.hunt => game.eval("document.documentElement.toggleAttribute('data-idledeck-pokecatch');").map_err(message)?,
         "rotom" if account.rotom => {
             if app.get_webview(&cockpit_view(index)).is_none() {
-                extensions::open_rotom(&app, &game, index, &cockpit_view(index), game_position(), browser_args(economy))?;
+                extensions::open_rotom(&app, &game, index, &cockpit_view(index), game_position(), browser_args(economy, &account))?;
             }
         }
         "game" => {}
@@ -422,7 +433,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 fn main() {
     let result = tauri::Builder::default()
         .setup(setup)
-        .invoke_handler(tauri::generate_handler![get_deck, save_account, select_account, close_account, account_tool, account_usage])
+        .invoke_handler(tauri::generate_handler![get_deck, clear_journal, save_account, select_account, close_account, account_tool, account_usage])
         .build(tauri::generate_context!());
     match result {
         Ok(app) => app.run(|app, event| {

@@ -10,6 +10,8 @@ const accounts = get('accounts');
 const status = get('status');
 const journal = get('journal');
 const journalFilter = get('journal-filter');
+const journalClear = get('journal-clear');
+const journalConfirm = get('journal-confirm');
 const measure = get('measure');
 const decimal = new Intl.NumberFormat('pt-BR', {maximumFractionDigits: 1});
 const rating = new Intl.NumberFormat('pt-BR', {minimumFractionDigits: 3, maximumFractionDigits: 3});
@@ -97,6 +99,11 @@ function renderSession(index) {
   element.hidden = !current.active[index] || !current.trainers[index];
   element.textContent = [map ? 'Mapa ' + map : 'Mapa indisponível',
     hunt ? 'Hunt ' + hunt : 'Sem hunt', hunting ? 'Caçando' : 'Sem caça ativa'].join(' · ');
+  const wild = accounts.querySelector(`[data-slot="${index}"] .wild-target`);
+  const target = current.sessions[index].target;
+  wild.hidden = element.hidden || !hunting || !target;
+  wild.textContent = target ? 'Pokémon selvagem ' + target.pokemon
+    + (target.level == null ? '' : ' · NV ' + target.level.toLocaleString('pt-BR')) : '';
 }
 
 function renderExtensionStatus() {
@@ -120,6 +127,7 @@ function renderExtensionStatus() {
 
 function renderJournal() {
   if (document.hidden) return;
+  journalClear.disabled = !current.journal.length;
   const filter = journalFilter.value;
   journalFilter.replaceChildren(new Option('Todas as contas', ''));
   current.active.forEach((open, index) => {
@@ -302,6 +310,15 @@ actions.addEventListener('click', event => {
   if (tool) run('account_tool', {tool});
 });
 journalFilter.addEventListener('change', () => { if (current) renderJournal(); });
+journalClear.addEventListener('click', () => {
+  if (!busy && current?.journal.length) {
+    journalConfirm.returnValue = '';
+    journalConfirm.showModal();
+  }
+});
+journalConfirm.addEventListener('close', () => {
+  if (journalConfirm.returnValue === 'clear') run('clear_journal', {}, {success: 'Histórico apagado.'});
+});
 events.listen('deck-trainer', ({payload: [index, trainer]}) => {
   if (!current) return;
   current.trainers[index] = trainer;

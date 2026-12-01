@@ -46,12 +46,19 @@ fn save_resume(app: AppHandle) {
 pub struct Session {
     pub hunt: Option<String>,
     pub map: Option<String>,
+    pub target: Option<WildTarget>,
     pub hunting: bool,
     pub ultra: bool,
     pub economy: bool,
     pub optimized: bool,
     pub catch_running: bool,
     pub rotom_running: Option<bool>,
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+pub struct WildTarget {
+    pub pokemon: String,
+    pub level: Option<u32>,
 }
 
 impl Session {
@@ -61,6 +68,13 @@ impl Session {
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum EventKind { ShinySeen, ShinyCaptured, Capture, OutlandDrop }
+
+impl EventKind {
+    fn excluded_from_journal(self, map: Option<&str>) -> bool {
+        matches!(self, Self::ShinySeen)
+            && map.is_some_and(|name| name.trim().eq_ignore_ascii_case("Cerulean"))
+    }
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Entry {
@@ -85,7 +99,8 @@ pub fn load_journal(app: &AppHandle) -> VecDeque<Entry> {
     }
     let mut journal: VecDeque<Entry> = fs::read(path).ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-    journal.retain(|entry| entry.account < super::COUNT);
+    journal.retain(|entry| entry.account < super::COUNT
+        && !entry.event.excluded_from_journal(entry.map.as_deref()));
     journal.truncate(LIMIT);
     journal
 }
@@ -93,15 +108,19 @@ pub fn load_journal(app: &AppHandle) -> VecDeque<Entry> {
 pub fn save_journal(app: &AppHandle) {
     let result = (|| -> Result<(), String> {
         let state = app.state::<Mutex<super::Deck>>();
-        let journal = state.lock().map_err(super::message)?.journal.clone();
-        if journal.is_empty() { return Ok(()); }
-        let root = super::data_root(app)?;
-        fs::create_dir_all(&root).map_err(super::message)?;
-        let pending = root.join("journal.tmp");
-        fs::write(&pending, serde_json::to_vec(&journal).map_err(super::message)?).map_err(super::message)?;
-        fs::rename(pending, root.join("journal.json")).map_err(super::message)
+        let deck = state.lock().map_err(super::message)?;
+        if deck.journal.is_empty() { return Ok(()); }
+        write_journal(app, &deck.journal)
     })();
     if let Err(error) = result { eprintln!("PokeIdleDECK: {error}"); }
+}
+
+pub fn write_journal(app: &AppHandle, journal: &VecDeque<Entry>) -> Result<(), String> {
+    let root = super::data_root(app)?;
+    fs::create_dir_all(&root).map_err(super::message)?;
+    let pending = root.join("journal.tmp");
+    fs::write(&pending, serde_json::to_vec(journal).map_err(super::message)?).map_err(super::message)?;
+    fs::rename(pending, root.join("journal.json")).map_err(super::message)
 }
 
 #[derive(Deserialize)]
@@ -109,7 +128,10 @@ pub fn save_journal(app: &AppHandle) {
 enum Report {
     Trainer { name: String, level: u32 },
     Disconnected,
-    Context { hunt: Option<String>, map: Option<String>, hunting: bool, ultra: bool, economy: bool, optimized: bool },
+    Context {
+        hunt: Option<String>, map: Option<String>, target: Option<WildTarget>,
+        hunting: bool, ultra: bool, economy: bool, optimized: bool,
+    },
     Catch { running: bool },
     Rotom { running: bool },
     Event {
@@ -162,9 +184,11 @@ fn report(app: &AppHandle, account: usize, report: Report) {
                 notify(app, "deck-resume", resume);
             }
         }
-        Report::Context { hunt, map, hunting, ultra, economy, optimized } => {
+        Report::Context { hunt, map, target, hunting, ultra, economy, optimized } => {
             let previous = &deck.sessions[account];
-            let session = Session { hunt: short(hunt), map: short(map), hunting, ultra, economy, optimized,
+            let target = target.and_then(|target| short(Some(target.pokemon))
+                .map(|pokemon| WildTarget { pokemon, level: target.level.filter(|level| *level > 0) }));
+            let session = Session { hunt: short(hunt), map: short(map), target, hunting, ultra, economy, optimized,
                 ..previous.clone() };
             if previous == &session { return; }
             let low = session.low_memory();
@@ -196,6 +220,8 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             notify(app, "deck-session", (account, session));
         }
         Report::Event { event, pokemon, level, hunt, map, score, item, quantity, timestamp } => {
+            if event.excluded_from_journal(map.as_deref())
+                || event.excluded_from_journal(deck.sessions[account].map.as_deref()) { return; }
             let pokemon = short(pokemon);
             let item = short(item);
             let score = score.filter(|score| score.is_finite() && (0.0..=10.0).contains(score));
