@@ -4,20 +4,20 @@
 
 ## Comece sua jornada
 
-1. Baixe o [PokeIdleDECK.exe](./PokeIdleDECK.exe) deste repositório privado e abra o arquivo.
+1. Gere o `PokeIdleDECK.exe` com o [build.bat](./build.bat) seguindo os passos abaixo e abra o arquivo gerado.
 2. Em **Configurações**, escolha um espaço de 1 a 4 e salve as extensões que deseja usar.
 3. Clique em **Abrir** e entre no PokéIdle pelo próprio jogo. Use um espaço diferente para cada treinador. Depois do primeiro login identificado, **Retomar conta** reabre o perfil do último treinador salvo no aplicativo.
 4. Use as quatro abas do topo para alternar entre as contas. Os nomes são identificados ao conectar. Em **Configurações**, os pontos verdes mostram as sessões que seguem abertas, e **Encerrar sessão** libera os recursos daquele perfil.
 
 No PokeCatch, a meta da sessão pode ser editada entre o total semanal confirmado mais um e o máximo alcançável nas hunts liberadas. Deixe o campo vazio para seguir sem limite.
 
-A edição é para Windows 10 ou 11 de 64 bits com o [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). O executável incluído no repositório é a versão portátil. Os dados das contas ficam no perfil local do aplicativo.
+A edição é para Windows 10 ou 11 de 64 bits com o [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Os dados das contas ficam no perfil local do aplicativo.
 
 ## Gerar ou instalar
 
 ### Instalar pelo build do GitHub
 
-1. Entre no GitHub com uma conta que tenha acesso ao repositório privado e abra [Actions → Build Windows](https://github.com/ZtHLs/PokeIdleDeck/actions/workflows/build-windows.yml).
+1. Abra [Actions → Build Windows](https://github.com/ZtHLs/PokeIdleDeck/actions/workflows/build-windows.yml).
 2. Para reaproveitar um pacote, abra a execução mais recente concluída com sucesso. Para gerar um novo, clique em **Run workflow**, selecione a branch **main** e confirme em **Run workflow**.
 3. Aguarde o job **windows-x64** terminar. Na página dessa execução, vá a **Artifacts** e baixe **PokeIdleDECK-Windows-x64**.
 4. Extraia o ZIP no Windows. Abra o arquivo terminado em **-setup.exe** e siga as etapas do instalador.
@@ -25,7 +25,11 @@ A edição é para Windows 10 ou 11 de 64 bits com o [Microsoft Edge WebView2 Ru
 
 ### Compilar no seu Windows
 
-Para compilar localmente no Windows, com Rust estável, Node.js e o Microsoft C++ Build Tools instalados, execute na raiz do repositório:
+1. Instale o Rust estável para Windows x64 (MSVC) pelo [rustup](https://rustup.rs/) e o [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) com a carga de trabalho **Desenvolvimento para desktop com C++** e o Windows SDK.
+2. Baixe o código atual da branch `main` (ou atualize seu clone) e feche o PokeIdleDECK se estiver aberto.
+3. Execute o [build.bat](./build.bat). Quando a compilação terminar, abra o `PokeIdleDECK.exe` gerado na mesma pasta. Repita esses passos para atualizar o executável.
+
+Para gerar também o instalador NSIS, instale o Node.js e execute na raiz do repositório:
 
 ```powershell
 npx --yes @tauri-apps/cli@2.11.2 build --target x86_64-pc-windows-msvc --bundles nsis -- --locked

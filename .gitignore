@@ -1,2 +1,4 @@
 ﻿/src-tauri/target/
 /src-tauri/gen/schemas/
+/PokeIdleDECK.exe
+/build.local.bat
