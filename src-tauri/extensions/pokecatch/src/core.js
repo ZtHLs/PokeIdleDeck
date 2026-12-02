@@ -9,10 +9,11 @@ globalThis.WeeklyCatch = (() => {
     if (!/^\d+$|^\d{1,3}(?:[., ]\d{3})+$/.test(text)) return NaN;
     return Number(text.replace(/\D/g, ''));
   };
-  function planMap(hunts, trainerLevel, caught, caughtIds) {
+  function planMap(hunts, trainerLevel, caught, caughtIds, matchups) {
     const byRegion = new Map();
     const all = new Set();
     let target;
+    let priority = Infinity;
     for (const hunt of hunts) {
       if (hunt.minLevel > trainerLevel) continue;
       const region = byRegion.get(hunt.regionId) ?? {pending: new Set(), total: new Set()};
@@ -26,7 +27,11 @@ globalThis.WeeklyCatch = (() => {
         region.pending.add(species);
         missing.push(species);
       }
-      if (missing.length && (!target || hunt.minLevel < target.minLevel)) target = {...hunt, missing};
+      const rank = Object.hasOwn(matchups ?? {}, hunt.slug) ? matchups[hunt.slug] : 2;
+      if (missing.length && (!target || rank < priority || (rank === priority && hunt.minLevel < target.minLevel))) {
+        target = {...hunt, missing};
+        priority = rank;
+      }
     }
     if (!target) return {pending: 0};
     const region = byRegion.get(target.regionId);

@@ -47,12 +47,20 @@ pub struct Session {
     pub hunt: Option<String>,
     pub map: Option<String>,
     pub target: Option<WildTarget>,
+    pub balances: Option<Balances>,
     pub hunting: bool,
     pub ultra: bool,
     pub economy: bool,
     pub optimized: bool,
     pub catch_running: bool,
     pub rotom_running: Option<bool>,
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Balances {
+    coins: Option<u64>,
+    gems: u64,
+    diamonds: u64,
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -133,6 +141,7 @@ enum Report {
         hunting: bool, ultra: bool, economy: bool, optimized: bool,
     },
     Catch { running: bool },
+    Balances { balances: Balances },
     Rotom { running: bool },
     Event {
         event: EventKind, pokemon: Option<String>, level: Option<u32>,
@@ -172,11 +181,15 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             let trainer = Trainer { name: name.to_owned(), level };
             if deck.trainers[account].as_ref() == Some(&trainer) { return; }
             let first_login = deck.trainers[account].as_ref().map(|prior| &prior.name) != Some(&trainer.name);
+            let cleared_balances = if first_login && deck.sessions[account].balances.take().is_some() {
+                Some(deck.sessions[account].clone())
+            } else { None };
             deck.trainers[account] = Some(trainer.clone());
             let resume = Resume { account, name: trainer.name.clone() };
             let changed = first_login && deck.resume.as_ref() != Some(&resume);
             if changed { deck.resume = Some(resume.clone()); }
             drop(deck);
+            if let Some(session) = cleared_balances { notify(app, "deck-session", (account, session)); }
             notify(app, "deck-trainer", (account, trainer));
             if first_login { super::refresh_tray(app); }
             if changed {
@@ -202,6 +215,15 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             }
             notify(app, "deck-session", (account, session));
             super::refresh_tray(app);
+        }
+        Report::Balances { balances } => {
+            if deck.trainers[account].is_none() { return; }
+            let session = &mut deck.sessions[account];
+            if session.balances.as_ref() == Some(&balances) { return; }
+            session.balances = Some(balances);
+            let session = session.clone();
+            drop(deck);
+            notify(app, "deck-session", (account, session));
         }
         Report::Catch { running } => {
             let session = &mut deck.sessions[account];

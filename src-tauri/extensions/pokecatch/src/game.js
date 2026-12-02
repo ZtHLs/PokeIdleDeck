@@ -18,7 +18,9 @@
   const availableRegions = `${regionTabs}:not(.mapa-area-travada):not(:disabled):not([aria-disabled="true"])`;
   const mapCacheMs = 120000;
   const fallbackCheckMs = 30000;
-  const ultraAccount = '\0ultra';
+  const matchupsAttribute = 'data-idledeck-matchups';
+  let matchupSnapshot;
+  let matchupRanks;
   let job = null;
   let lastSession;
   let refreshQueued = false;
@@ -117,8 +119,9 @@
   }
 
   function liveAccount() {
-    const account = clean(document.querySelector('#tr-nick')?.textContent);
-    return account && account !== '—' ? account : ultraMode() ? ultraAccount : null;
+    const account = clean(document.documentElement.getAttribute('data-idledeck-trainer')
+      ?? document.querySelector('#tr-nick')?.textContent);
+    return account && account !== '—' ? account : null;
   }
 
   function currentAccount() {
@@ -549,7 +552,13 @@
 
   function queueFor(session) {
     const {caught, caughtIds} = session.progress;
-    return planMap(session.map.hunts, session.currentLevel, caught, caughtIds);
+    const snapshot = document.documentElement.getAttribute(matchupsAttribute);
+    if (snapshot !== matchupSnapshot) {
+      matchupSnapshot = snapshot;
+      try { matchupRanks = JSON.parse(snapshot)?.ranks; }
+      catch { matchupRanks = undefined; }
+    }
+    return planMap(session.map.hunts, session.currentLevel, caught, caughtIds, matchupRanks);
   }
 
   function updateStatus(session, queue, {running = false, message} = {}) {
@@ -580,8 +589,8 @@
     };
   }
 
-  async function inspect(signal, {progress, force = false} = {}) {
-    const account = currentAccount();
+  async function inspect(signal, {progress, force = false, account = currentAccount()} = {}) {
+    sameAccount(account);
     const currentLevel = trainerLevel();
     const now = Date.now();
     const cached = !force && lastSession?.account === account ? lastSession : null;
@@ -595,6 +604,12 @@
     const reusableMap = cached?.mapLevel === currentLevel && now - cached.mapAt < mapCacheMs;
     const map = reusableMap ? cached.map : await discoverMap(signal);
     await readUltraLevel(account, signal, force);
+    if (document.documentElement.getAttribute(matchupsAttribute) === 'pending') {
+      await waitFor(() => document.documentElement.getAttribute(matchupsAttribute) !== 'pending',
+        signal, 'A classificação das hunts ainda não carregou.', 5000).catch(error => {
+        if (!(error instanceof GameTimeout)) throw error;
+      });
+    }
     sameAccount(account);
     return {progress, map, boundary, account, currentLevel: trainerLevel(), checkedAt, mapLevel: currentLevel,
       hunt: reusableMap ? cached.hunt : map.activeHunt?.name,
@@ -641,6 +656,7 @@
         attributes: true, attributeFilter: ['hidden', 'aria-selected', 'data-n']});
     }
     observer.observe(document.body, {childList: true});
+    observer.observe(document.documentElement, {attributes: true, attributeFilter: [matchupsAttribute]});
     observePing();
     return {
       wait(ms) {
@@ -726,6 +742,7 @@
           return;
         }
         const target = queue.target;
+        const selectedMatchups = matchupSnapshot;
         if (!target) {
           updateStatus(session, queue);
           return;
@@ -749,6 +766,7 @@
         while (!confirmed()) {
           check();
           if (stopAtGoal(session)) return;
+          if (document.documentElement.getAttribute(matchupsAttribute) !== selectedMatchups) break;
           const now = Date.now();
           if (now >= session.boundary) {
             await refresh(true);
@@ -815,7 +833,8 @@
   function startJob(action, goal = null) {
     const previousStatus = status;
     const starting = action === 'start';
-    const clock = starting ? {account: liveAccount(), startedAt: Date.now(), captures: 0, goal} : null;
+    const account = liveAccount();
+    const clock = starting && account ? {account, startedAt: Date.now(), captures: 0, goal} : null;
     if (clock) sessionClock = clock;
     job = new AbortController();
     const {signal} = job;
@@ -823,11 +842,12 @@
       message: action === 'refresh' ? 'Recalculando a sessão…' : 'Conferindo mapa e Top Catch…'};
     if (starting) document.documentElement.setAttribute('data-idledeck-catching', '');
     (async () => {
+      if (!account) currentAccount();
       if (!navigator.locks) throw new Error('O navegador não disponibilizou o bloqueio de abas.');
-      await navigator.locks.request('weekly-catch-session', {ifAvailable: true}, async lock => {
+      await navigator.locks.request(`weekly-catch-session:${account.toLowerCase()}`, {ifAvailable: true}, async lock => {
         signal.throwIfAborted();
-        if (!lock) throw new Error('Já existe uma sessão de captura semanal em outra aba do jogo.');
-        const session = await inspect(signal, {force: action === 'refresh' || (starting && goal !== null)});
+        if (!lock) throw new Error('Já existe uma sessão de captura semanal para este treinador em outra aba.');
+        const session = await inspect(signal, {account, force: action === 'refresh' || (starting && goal !== null)});
         lastSession = session;
         weekDeadline = session.boundary;
         const queue = queueFor(session);
@@ -866,11 +886,8 @@
       observeScene();
       const account = liveAccount();
       const clock = sessionClock?.account === account ? sessionClock : undefined;
-      const trainerName = account === ultraAccount
-        ? (trainerSample?.account === account ? trainerSample.name : undefined)
-        : account;
       const hunt = huntForPanel(account);
-      respond({...status, ...hunt, trainerName, trainerLevel: levelForPanel(account), pokemonLevel: wildLevelForPanel(account, hunt),
+      respond({...status, ...hunt, trainerName: account, trainerLevel: levelForPanel(account), pokemonLevel: wildLevelForPanel(account, hunt),
         sessionCaptures: clock?.captures ?? 0, sessionStartedAt: clock?.startedAt, sessionEndedAt: clock?.endedAt});
     };
     const goal = request.goal ?? null;

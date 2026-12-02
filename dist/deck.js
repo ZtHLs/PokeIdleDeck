@@ -113,15 +113,21 @@ function renderTrainer(index) {
 function renderSession(index) {
   const element = accounts.querySelector(`[data-slot="${index}"] .location`);
   if (!element) return;
-  const {map, hunt, hunting} = current.sessions[index];
+  const {map, hunt, hunting, target, balances} = current.sessions[index];
+  const samePokemon = hunt && target && hunt.trim().toLowerCase() === target.pokemon.trim().toLowerCase();
+  const level = target?.level == null ? '' : 'NV ' + target.level.toLocaleString('pt-BR');
   element.hidden = !current.active[index] || !current.trainers[index];
   element.textContent = [map ? 'Mapa ' + map : 'Mapa indisponível',
-    hunt ? 'Hunt ' + hunt : 'Sem hunt', hunting ? 'Caçando' : 'Sem caça ativa'].join(' · ');
+    hunt ? 'Hunt ' + hunt : 'Sem hunt', hunting && samePokemon ? level : '',
+    hunting ? 'Caçando' : 'Sem caça ativa'].filter(Boolean).join(' · ');
   const wild = accounts.querySelector(`[data-slot="${index}"] .wild-target`);
-  const target = current.sessions[index].target;
-  wild.hidden = element.hidden || !hunting || !target;
-  wild.textContent = target ? 'Pokémon selvagem ' + target.pokemon
-    + (target.level == null ? '' : ' · NV ' + target.level.toLocaleString('pt-BR')) : '';
+  wild.hidden = element.hidden || !hunting || !target || Boolean(samePokemon);
+  wild.textContent = target ? [target.pokemon, level].filter(Boolean).join(' · ') : '';
+  const wallet = accounts.querySelector(`[data-slot="${index}"] .balances`);
+  wallet.hidden = element.hidden || !balances;
+  wallet.textContent = balances ? [
+    ['Coins', balances.coins], ['Gemas', balances.gems], ['Diamantes', balances.diamonds]
+  ].map(([label, amount]) => label + ' ' + (amount?.toLocaleString('pt-BR') ?? '—')).join(' · ') : '';
 }
 
 function renderExtensionStatus() {

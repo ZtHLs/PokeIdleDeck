@@ -38,6 +38,14 @@
   let ultraRequested = false;
   let scoreCatalog;
   let retryCatalogAfter = 0;
+  let wallet;
+  let matchupCatalog;
+  let matchupRequest;
+  let matchupSignature;
+  let activeId;
+  const team = new Map();
+  const matchupsAttribute = 'data-idledeck-matchups';
+  const trainerAttribute = 'data-idledeck-trainer';
 
   const report = (kind, data) => bridge.postMessage('idledeck:' + JSON.stringify({kind, ...data}));
   const clean = value => typeof value === 'string' ? value.trim().slice(0, 96) || undefined : undefined;
@@ -108,32 +116,112 @@
     for (const [id, entry] of full) {
       scoring.set(Number(id), {
         pokeId: entry.pokeId, name: entry.name, notaAncestrais: entry.notaAncestrais,
+        type1: entry.type1, type2: entry.type2,
         ...Object.fromEntries(baseStats.map(stat => [stat, entry[stat]])),
       });
     }
     return {scoring, notaDePokemon: note.notaDePokemon};
   }
 
-  function calculateScore(pokemon) {
-    if (!pokemon?.ivs || !Number.isFinite(Number(pokemon.speciesId))) return;
+  function getScoreCatalog() {
     if (!scoreCatalog && Date.now() >= retryCatalogAfter) {
       scoreCatalog = loadScoreCatalog().catch(() => {
         scoreCatalog = undefined;
         retryCatalogAfter = Date.now() + 30_000;
       });
     }
-    return scoreCatalog?.then(catalog => {
+    return scoreCatalog;
+  }
+
+  function calculateScore(pokemon) {
+    if (!pokemon?.ivs || !Number.isFinite(Number(pokemon.speciesId))) return;
+    return getScoreCatalog()?.then(catalog => {
       const species = catalog?.scoring.get(Number(pokemon.speciesId));
       if (!species) return;
       return scoreOf({nota: catalog.notaDePokemon(pokemon, species)});
     }).catch(() => undefined);
   }
 
+  function publishBalances(state, initial = false) {
+    if (!trainer || !state) return;
+    const next = {...(initial ? {coins: null, gems: 0, diamonds: 0} : wallet)};
+    for (const [source, field] of [['gold', 'coins'], ['orbs', 'gems'], ['diamonds', 'diamonds']]) {
+      const value = state[source];
+      if (Number.isSafeInteger(value) && value >= 0) next[field] = value;
+    }
+    if (next.coins === undefined || (wallet && Object.keys(next).every(key => next[key] === wallet[key]))) return;
+    wallet = next;
+    report('balances', {balances: wallet});
+  }
+
+  function publishMatchups() {
+    const root = document.documentElement;
+    if (!matchupCatalog || !root || (!root.hasAttribute(matchupsAttribute)
+        && !root.hasAttribute('data-idledeck-pokecatch') && !root.hasAttribute('data-idledeck-catching'))) return;
+    const pokemon = team.get(activeId);
+    const signature = pokemon && JSON.stringify([activeId, pokemon.speciesId, pokemon.tipos]);
+    if (signature === matchupSignature) return;
+    matchupSignature = signature;
+    const request = {catalog: matchupCatalog, signature};
+    matchupRequest = request;
+    if (!pokemon) {
+      root.removeAttribute(matchupsAttribute);
+      return;
+    }
+    root.setAttribute(matchupsAttribute, 'pending');
+    Promise.all([getScoreCatalog(), import('/hunt-analyser.mjs')]).then(([catalog, analyser]) => {
+      if (matchupRequest !== request) return;
+      if (!catalog) {
+        matchupSignature = undefined;
+        root.removeAttribute(matchupsAttribute);
+        return;
+      }
+      const species = catalog.scoring.get(Number(pokemon.speciesId));
+      const types = pokemon.tipos?.length ? pokemon.tipos : [species?.type1, species?.type2].filter(Boolean);
+      if (!types.length) {
+        root.removeAttribute(matchupsAttribute);
+        return;
+      }
+      const ranks = Object.create(null);
+      for (const [slug, ids] of request.catalog.hunts) {
+        let rank = 2;
+        for (const id of ids) {
+          const wild = catalog.scoring.get(id);
+          if (!wild?.type1) continue;
+          const multiplier = analyser.melhorEfetividadeContra(types, wild.type1, wild.type2, request.catalog.chart);
+          if (multiplier >= 4) { rank = 0; break; }
+          if (multiplier >= 2) rank = 1;
+          else if (multiplier <= 0.5 && rank === 2) rank = 3;
+        }
+        if (rank !== 2) ranks[slug] = rank;
+      }
+      root.setAttribute(matchupsAttribute, JSON.stringify({active: signature, ranks}));
+    }).catch(() => {
+      if (matchupRequest !== request) return;
+      matchupSignature = undefined;
+      root.removeAttribute(matchupsAttribute);
+    });
+  }
+
+  function updateTeam(state) {
+    if (!state) return;
+    if (Object.hasOwn(state, 'activeId')) activeId = state.activeId;
+    if (state.cheio || state.pokemons) team.clear();
+    for (const pokemon of state.pokemons ?? state.pkMud ?? []) {
+      if (pokemon.slot == null && pokemon.id !== activeId) team.delete(pokemon.id);
+      else team.set(pokemon.id, {speciesId: pokemon.speciesId, tipos: pokemon.tipos});
+    }
+    for (const id of state.pkFora ?? []) team.delete(id);
+    publishMatchups();
+  }
+
   function identify(name, level) {
     name = clean(name);
     level = number(level);
     if (!name || name === '—' || !level || (name === trainer?.name && level === trainer?.level)) return;
+    if (name !== trainer?.name) wallet = undefined;
     trainer = {name, level};
+    document.documentElement?.setAttribute(trainerAttribute, name);
     report('trainer', trainer);
   }
 
@@ -323,13 +411,24 @@
     const needsEncounterDetails = encounter?.slot != null && (!encounter.pokemon || encounter.level == null);
     if (kind === 'campo' && !needsEncounterDetails
       && !/"(?:sh|centro)"\s*:\s*(?:true|1)(?!\d)|"fora"\s*:\s*\[[^\]]/.test(text)) return;
-    if (kind === 'estado' && !/"(?:huntSlug|noCentro|casa|boss|safari|mistico)"\s*:/.test(text)
+    if (kind === 'estado' && !/"(?:huntSlug|noCentro|casa|boss|safari|mistico|activeId|pkMud|pkFora|pokemons|gold|orbs|diamonds|nick)"\s*:/.test(text)
       && (!pendingScores.size || !text.includes('"pokemons"'))) return;
     let packet;
     try { packet = JSON.parse(text); } catch { return; }
     if (kind === 'welcome') {
       const state = packet.estado;
       identify(state?.nick, state?.level);
+      publishBalances(state, true);
+      activeId = undefined;
+      team.clear();
+      matchupSignature = undefined;
+      matchupRequest = undefined;
+      document.documentElement?.removeAttribute(matchupsAttribute);
+      matchupCatalog = packet.tabelaTipos && {
+        chart: packet.tabelaTipos,
+        hunts: (packet.hunts ?? []).map(hunt => [hunt.slug, (hunt.especies ?? []).map(entry => Number(entry.pokeId))]),
+      };
+      updateTeam(state);
       hunts = new Map((packet.hunts ?? []).map(entry => [entry.slug, {nome: clean(entry.nome), map: huntMap(entry)}]));
       for (const [id, title] of [
         [packet.casas?.fragmento?.itemId, 'Fragmento de Chave'],
@@ -346,6 +445,9 @@
       report('catch', {running: document.documentElement.hasAttribute('data-idledeck-catching')});
       if (ultraRequested) setTimeout(activateUltra, 0);
     } else if (kind === 'estado') {
+      identify(packet.estado?.nick ?? trainer?.name, packet.estado?.level ?? trainer?.level);
+      publishBalances(packet.estado);
+      updateTeam(packet.estado);
       updatePosition(packet.estado);
       resolveScores(packet.estado);
     } else if (kind === 'campo' || kind === 'campo.init') {
@@ -399,6 +501,10 @@
         socket.addEventListener('close', () => {
           if (gameSocket !== socket || !trainer) return;
           trainer = encounter = undefined;
+          wallet = matchupCatalog = matchupRequest = matchupSignature = activeId = undefined;
+          team.clear();
+          document.documentElement?.setAttribute(trainerAttribute, '');
+          document.documentElement?.removeAttribute(matchupsAttribute);
           position = {};
           contextSignature = undefined;
           lastCombat = 0;
@@ -415,6 +521,7 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     const root = document.documentElement;
+    root.setAttribute(trainerAttribute, trainer?.name ?? '');
     const style = document.createElement('style');
     style.textContent = '.idledeck-background #cena { visibility: hidden !important; }';
     document.head.append(style);
@@ -425,6 +532,7 @@
     const observer = new MutationObserver(records => {
       if (records.some(record => record.attributeName === 'data-idledeck-pokecatch')) {
         ultraRequested = root.hasAttribute('data-idledeck-pokecatch');
+        if (ultraRequested) publishMatchups();
         activateUltra();
       }
       if (records.some(record => record.attributeName === 'data-idledeck-catching')) {
@@ -460,6 +568,7 @@
       }).observe(fainted, {childList: true});
     }
     ultraRequested = root.hasAttribute('data-idledeck-pokecatch');
+    if (ultraRequested) publishMatchups();
     activateUltra();
     publishContext();
   }, {once: true});
