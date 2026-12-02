@@ -135,6 +135,7 @@ pub fn write_journal(app: &AppHandle, journal: &VecDeque<Entry>) -> Result<(), S
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Report {
     Trainer { name: String, level: u32 },
+    Connected { name: String },
     Disconnected,
     Context {
         hunt: Option<String>, map: Option<String>, target: Option<WildTarget>,
@@ -161,8 +162,23 @@ fn short(text: Option<String>) -> Option<String> {
 fn report(app: &AppHandle, account: usize, report: Report) {
     let state = app.state::<std::sync::Mutex<super::Deck>>();
     let Ok(mut deck) = state.lock() else { return; };
+    if deck.connections[account].opened_at.is_none() { return; }
     match report {
+        Report::Connected { name } => {
+            let Some(trainer) = short(Some(name)) else { return; };
+            let Some(transition) = deck.connections[account].connected(trainer) else { return; };
+            let entry = super::system_log::record(&mut deck, account, transition);
+            let connection = deck.connections[account].clone();
+            drop(deck);
+            super::system_log::save_later(app);
+            notify(app, "deck-system", (account, connection, entry));
+        }
         Report::Disconnected => {
+            let transition = deck.connections[account].disconnected(super::system_log::Kind::Disconnected);
+            let update = transition.map(|transition| {
+                let entry = super::system_log::record(&mut deck, account, transition);
+                (account, deck.connections[account].clone(), entry)
+            });
             deck.trainers[account] = None;
             // The WebView can stay in ultra mode while the socket is reconnecting.
             let previous = &deck.sessions[account];
@@ -171,6 +187,10 @@ fn report(app: &AppHandle, account: usize, report: Report) {
                 ..Session::default() };
             deck.sessions[account] = session.clone();
             drop(deck);
+            if let Some(update) = update {
+                super::system_log::save_later(app);
+                notify(app, "deck-system", update);
+            }
             notify(app, "deck-trainer", (account, None::<Trainer>));
             notify(app, "deck-session", (account, session));
             super::refresh_tray(app);
@@ -204,6 +224,8 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             let session = Session { hunt: short(hunt), map: short(map), target, hunting, ultra, economy, optimized,
                 ..previous.clone() };
             if previous == &session { return; }
+            let tray_changed = previous.hunting != session.hunting
+                || (session.hunting && previous.hunt != session.hunt);
             let low = session.low_memory();
             let changed_memory_target = low != previous.low_memory();
             let label = super::account_view(account);
@@ -214,7 +236,7 @@ fn report(app: &AppHandle, account: usize, report: Report) {
                 if let Some(view) = app.get_webview(&label) { super::extensions::memory_target(&view, low); }
             }
             notify(app, "deck-session", (account, session));
-            super::refresh_tray(app);
+            if tray_changed { super::refresh_tray(app); }
         }
         Report::Balances { balances } => {
             if deck.trainers[account].is_none() { return; }
@@ -292,6 +314,10 @@ fn listen_source(app: &AppHandle, view: &Webview, account: usize, cockpit: Optio
             let mut raw = PWSTR::null();
             if unsafe { args.TryGetWebMessageAsString(&mut raw) }.is_err() { return Ok(()); }
             let raw = CoTaskMemPWSTR::from(raw).to_string();
+            if let Some(message) = raw.strip_prefix("idledeck-catalog:") {
+                if cockpit.is_none() { super::catalog::receive(&app, account, message); }
+                return Ok(());
+            }
             let Some(raw) = raw.strip_prefix("idledeck:") else { return Ok(()); };
             if raw.len() <= 1024 {
                 if let Ok(update) = serde_json::from_str(raw) {

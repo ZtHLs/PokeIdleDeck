@@ -12,6 +12,10 @@ const journal = get('journal');
 const journalFilter = get('journal-filter');
 const journalClear = get('journal-clear');
 const journalConfirm = get('journal-confirm');
+const activityLog = get('activity-log');
+const systemLog = get('system-log');
+const systemFilter = get('system-filter');
+const connectionStatus = get('connection-status');
 const measure = get('measure');
 const decimal = new Intl.NumberFormat('pt-BR', {maximumFractionDigits: 1});
 const rating = new Intl.NumberFormat('pt-BR', {minimumFractionDigits: 3, maximumFractionDigits: 3});
@@ -20,6 +24,7 @@ const time = new Intl.DateTimeFormat('pt-BR', {hour: '2-digit', minute: '2-digit
 let current;
 let page = 'settings';
 let busy = false;
+let clock;
 
 const discordActivity = get('discord-activity');
 discordActivity.disabled = true;
@@ -105,7 +110,7 @@ function renderTrainer(index) {
   const element = accounts.querySelector('[data-trainer="' + index + '"]');
   if (element) {
     element.textContent = trainer ? trainer.name + ' → NV: ' + trainer.level.toLocaleString('pt-BR')
-      : current.active[index] ? 'Aguardando login' : '';
+      : current.connections[index].offline_since != null ? 'Desconectada' : current.active[index] ? 'Aguardando login' : '';
     element.hidden = !element.textContent;
   }
 }
@@ -149,8 +154,95 @@ function renderExtensionStatus() {
   get('extensions-status').textContent = entries.length ? entries.join(' | ') : 'Nenhuma extensão habilitada nas sessões abertas.';
 }
 
+function duration(ms) {
+  const seconds = Math.floor(Math.max(0, ms) / 1000);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  return [hours > 0 && hours + ' h', (hours || minutes) ? minutes + ' min' : '', seconds % 60 + ' s']
+    .filter(Boolean).join(' ');
+}
+
+function updateSessionTimes() {
+  const now = Date.now();
+  if (!settings.hidden) {
+    accounts.querySelectorAll('.session-time').forEach((element, index) => {
+      const started = current.connections[index].opened_at;
+      element.hidden = started == null;
+      if (started != null) {
+        const label = 'Tempo no Deck: ' + duration(now - started);
+        if (element.textContent !== label) element.textContent = label;
+      }
+    });
+  }
+  if (!logs.hidden && !systemLog.hidden) {
+    for (const row of connectionStatus.children) {
+      const index = Number(row.dataset.slot);
+      const {connected_at, offline_since, offline_ms, trainer} = current.connections[index];
+      const offline = offline_since == null ? 0 : Math.max(0, now - offline_since);
+      row.dataset.offline = offline_since != null;
+      const label = (trainer || accountLabel(index)) + ' · '
+        + (offline_since != null ? 'Desconectada há ' + duration(offline)
+          : connected_at != null ? 'Conectada' : 'Aguardando login')
+        + ' · Total desconectada nesta abertura: ' + duration(offline_ms + offline);
+      if (row.textContent !== label) row.textContent = label;
+    }
+  }
+}
+
+function syncSessionClock() {
+  clearInterval(clock);
+  if (!current || current.in_tray || document.hidden) return;
+  if (settings.hidden && (logs.hidden || systemLog.hidden)) return;
+  updateSessionTimes();
+  if (current.connections.some(connection => connection.opened_at != null)) {
+    clock = setInterval(updateSessionTimes, 1000);
+  }
+}
+
+function renderSystemLog() {
+  const selected = systemFilter.value;
+  const visible = index => selected === '' || Number(selected) === index;
+  const active = current.connections.flatMap((connection, index) => {
+    if (connection.opened_at == null || !visible(index)) return [];
+    const row = document.createElement('li');
+    row.dataset.slot = index;
+    return [row];
+  });
+  connectionStatus.replaceChildren(...active);
+  connectionStatus.hidden = !active.length;
+
+  const labels = {connected: 'Conectou', disconnected: 'Perdeu a conexão', reloading: 'Recarregou o jogo',
+    reconnected: 'Reconectou', closed: 'Sessão encerrada pelo Deck', app_closed: 'Aplicativo encerrado'};
+  const rows = current.system_log.filter(entry => visible(entry.account)).map(entry => {
+    const row = document.createElement('li');
+    row.dataset.slot = entry.account;
+    const heading = document.createElement('div');
+    heading.className = 'journal-entry';
+    const label = document.createElement('strong');
+    label.textContent = labels[entry.kind];
+    label.dataset.offline = entry.kind === 'disconnected';
+    const at = new Date(entry.timestamp);
+    const when = document.createElement('time');
+    when.dateTime = at.toISOString();
+    when.textContent = date.format(at) + ' · ' + time.format(at);
+    heading.append(label, when);
+    const details = document.createElement('small');
+    details.textContent = 'Conta ' + (entry.account + 1) + (entry.trainer ? ' · ' + entry.trainer : '')
+      + (entry.duration_ms == null ? '' : ' · Tempo desconectada: ' + duration(entry.duration_ms));
+    row.append(heading, details);
+    return row;
+  });
+  if (!rows.length) {
+    const empty = document.createElement('li');
+    empty.textContent = 'Nenhum evento de sistema para a seleção.';
+    rows.push(empty);
+  }
+  get('system-history').replaceChildren(...rows);
+  updateSessionTimes();
+}
+
 function renderJournal() {
-  if (document.hidden) return;
+  if (document.hidden || activityLog.hidden) return;
   journalClear.disabled = !current.journal.length;
   const filter = journalFilter.value;
   journalFilter.replaceChildren(new Option('Todas as contas', ''));
@@ -225,6 +317,7 @@ function render() {
     get('rotom').setAttribute('aria-current', cockpit ? 'page' : 'false');
   }
   accounts.replaceChildren();
+  get('shared-usage').hidden = true;
   measure.disabled = !active.some(Boolean);
   renderResume();
   get('session-summary').textContent = active.filter(Boolean).length + ' de 4 sessões abertas';
@@ -252,6 +345,7 @@ function render() {
       state.dataset.active = active[index];
       card.elements.hunt.checked = account.hunt;
       card.elements.rotom.checked = account.rotom;
+      card.elements.shared.checked = account.shared;
       card.querySelector('fieldset').disabled = active[index];
       card.querySelector('[type=submit]').hidden = active[index];
       const openButton = card.querySelector('.open');
@@ -262,10 +356,10 @@ function render() {
       closeButton.addEventListener('click', () => close(index));
       card.addEventListener('submit', event => {
         event.preventDefault();
-        const {hunt, rotom} = card.elements;
-        run('save_account', {index, account: {hunt: hunt.checked, rotom: rotom.checked}}, {
+        const {hunt, rotom, shared} = card.elements;
+        run('save_account', {index, account: {hunt: hunt.checked, rotom: rotom.checked, shared: shared.checked}}, {
           pending: rotom.checked && !account.rotom ? 'Preparando Rotom Sniper…' : '',
-          success: 'Extensões salvas.',
+          success: 'Opções da conta salvas.',
         });
       });
       accounts.append(card);
@@ -280,9 +374,12 @@ function render() {
     navigation.append(tab);
   }
   if (!logs.hidden) {
-    renderExtensionStatus();
-    renderJournal();
+    if (systemLog.hidden) {
+      renderExtensionStatus();
+      renderJournal();
+    } else renderSystemLog();
   }
+  syncSessionClock();
 }
 
 function renderMode() {
@@ -304,16 +401,25 @@ measure.addEventListener('click', async () => {
   measure.disabled = true;
   notice('Medindo o consumo das contas…');
   try {
-    const samples = await invoke('account_usage');
+    const {accounts: samples, shared} = await invoke('account_usage');
+    const formatUsage = sample => {
+      const gpu = sample.gpu_percent == null ? 'GPU indisponível' : 'GPU ' + decimal.format(sample.gpu_percent) + '%';
+      const privateRam = sample.private_ram_mib == null ? ''
+        : ' · RAM privada ' + sample.private_ram_mib.toLocaleString('pt-BR') + ' MiB';
+      return 'CPU ' + decimal.format(sample.cpu_percent) + '% · RAM '
+        + sample.ram_mib.toLocaleString('pt-BR') + ' MiB' + privateRam + ' · ' + gpu;
+    };
+    const total = get('shared-usage');
+    total.hidden = !shared;
+    if (shared) {
+      const slots = current.accounts.flatMap((account, index) => account.shared && current.active[index] ? [index + 1] : []);
+      total.textContent = 'WebView2 compartilhado (contas ' + slots.join(', ') + ') · ' + formatUsage(shared);
+    }
     accounts.querySelectorAll('.usage').forEach((element, index) => {
       const sample = samples[index];
       element.hidden = !sample;
       if (!sample) return;
-      const gpu = sample.gpu_percent == null ? 'GPU indisponível' : 'GPU ' + decimal.format(sample.gpu_percent) + '%';
-      const privateRam = sample.private_ram_mib == null ? ''
-        : ' · RAM privada ' + sample.private_ram_mib.toLocaleString('pt-BR') + ' MiB';
-      element.textContent = 'CPU ' + decimal.format(sample.cpu_percent) + '% · RAM '
-        + sample.ram_mib.toLocaleString('pt-BR') + ' MiB' + privateRam + ' · ' + gpu;
+      element.textContent = formatUsage(sample);
     });
     notice('');
   } catch (error) {
@@ -334,6 +440,21 @@ actions.addEventListener('click', event => {
   if (tool) run('account_tool', {tool});
 });
 journalFilter.addEventListener('change', () => { if (current) renderJournal(); });
+for (const system of [false, true]) {
+  get(system ? 'system-tab' : 'activity-tab').addEventListener('click', () => {
+    activityLog.hidden = system;
+    systemLog.hidden = !system;
+    get('activity-tab').setAttribute('aria-pressed', String(!system));
+    get('system-tab').setAttribute('aria-pressed', String(system));
+    if (system) renderSystemLog();
+    else {
+      renderExtensionStatus();
+      renderJournal();
+    }
+    syncSessionClock();
+  });
+}
+systemFilter.addEventListener('change', renderSystemLog);
 journalClear.addEventListener('click', () => {
   if (!busy && current?.journal.length) {
     journalConfirm.returnValue = '';
@@ -370,7 +491,23 @@ events.listen('deck-log', ({payload}) => {
   current.journal = [payload, ...current.journal].slice(0, 120);
   if (!logs.hidden) renderJournal();
 });
+events.listen('deck-system', ({payload: [index, connection, entry]}) => {
+  if (!current) return;
+  current.connections[index] = connection;
+  if (!current.system_log.some(prior => prior.account === entry.account && prior.kind === entry.kind
+      && prior.timestamp === entry.timestamp)) {
+    current.system_log = [entry, ...current.system_log].slice(0, 200);
+  }
+  renderTrainer(index);
+  if (!logs.hidden && !systemLog.hidden) renderSystemLog();
+});
+events.listen('deck-tray', ({payload}) => {
+  if (!current) return;
+  current.in_tray = payload;
+  syncSessionClock();
+});
 document.addEventListener('visibilitychange', () => {
   if (current && !logs.hidden && !document.hidden) renderJournal();
+  syncSessionClock();
 });
 run('get_deck');

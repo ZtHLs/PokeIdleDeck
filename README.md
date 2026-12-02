@@ -54,9 +54,11 @@ Os cartões mostram o treinador, o mapa, a hunt e o Pokémon selvagem com o nív
 
 O painel abre sem carregar nenhuma página do jogo. Uma conta só cria seu WebView ao ser aberta. Ao trocar de conta, abrir **Configurações** ou **Logs** ou ir para a bandeja, o PokeIdleDECK oculta a página fora de foco e desativa a exibição da cena. As sessões abertas continuam conectadas, e os temporizadores de segundo plano ficam liberados nos perfis com PokéCatch ou Rotom Sniper habilitado. **Encerrar sessão** fecha o WebView daquela conta, e a autenticação fica salva no perfil para a próxima abertura.
 
+Contas novas usam **Compartilhar processos WebView2** por padrão. Cada conta tem um perfil próprio dentro do ambiente compartilhado. Para ativar a opção em uma conta existente, encerre a sessão no Deck, marque a opção e salve. Entre no jogo uma vez no novo perfil. Desmarcar a opção volta a usar o perfil anterior com os dados que estavam salvos nele.
+
 Cada conta inicia com Modo Economia e Modo Otimizado no jogo. O WebView2 recebe uma meta de memória baixa para páginas ocultas e sessões em Economia ou Ultra Economia. O aplicativo também escolhe a política de temporizadores do navegador conforme o hardware.
 
-Em **Configurações**, use **Medir consumo** para ver CPU, memória residente, RAM privada residente e GPU por sessão. A RAM privada e a GPU dependem dos contadores disponíveis no Windows. O executável é compilado com otimização de tamanho e o áudio fica desativado. Minimizar envia o app para a bandeja, cujo menu mostra as contas conectadas e quais estão caçando. O **X** e o item **Sair** encerram o aplicativo e todas as sessões.
+Em **Configurações**, use **Medir consumo** para ver CPU, memória residente, RAM privada residente e GPU. As contas do mesmo ambiente WebView2 aparecem em um total único. As demais aparecem por conta. A RAM privada e a GPU dependem dos contadores disponíveis no Windows. O executável é compilado com otimização de tamanho e o áudio fica desativado. Minimizar envia o app para a bandeja, cujo menu mostra as contas conectadas e quais estão caçando. O **X** e o item **Sair** encerram o aplicativo e todas as sessões.
 
 O uso de CPU e GPU depende do hardware, do jogo e das extensões ligadas. Uma sessão que continua conectada executa tarefas em segundo plano e pode usar CPU. Para o menor consumo, encerre as contas que estiverem sobrando.
 

@@ -72,8 +72,14 @@ footer { flex-wrap: wrap; }
 .close { color: #ffbec8; border-color: #765167; }
 .usage { color: #b8dbf5; margin: 0 0 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .shiny { color: var(--gold); }
-#journal { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
-#journal li { min-width: 0; padding: 9px 12px; border: 1px solid var(--border); border-left: 4px solid var(--accent,#566e96); border-radius: 8px; background: #192438; overflow-wrap: anywhere; }
+.session-time { color: #c5e8ff; font-size: 12px; font-variant-numeric: tabular-nums; }
+.log-switch { display: flex; gap: 7px; margin-bottom: 15px; }
+.log-switch button[aria-pressed="true"] { background: #30486a; border-color: #6caff0; }
+#journal, .log-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+#journal li, .log-list li { min-width: 0; padding: 9px 12px; border: 1px solid var(--border); border-left: 4px solid var(--accent,#566e96); border-radius: 8px; background: #192438; overflow-wrap: anywhere; }
+#connection-status { margin-bottom: 14px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.log-list [data-offline="true"] { color: #ffc0a9; }
+.log-list small { display: block; color: var(--muted); }
 #journal strong { margin-right: 8px; color: var(--gold); font-size: 12px; }
 #journal strong[data-captured="true"] { color: var(--green); }
 #journal small { color: var(--muted); display: block; }

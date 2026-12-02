@@ -38,11 +38,17 @@
   let ultraRequested = false;
   let scoreCatalog;
   let retryCatalogAfter = 0;
+  let nextCatalogId = Math.floor(Math.random() * 0x100000000);
+  const catalogReplies = new Map();
   let wallet;
   let matchupCatalog;
   let matchupRequest;
   let matchupSignature;
   let activeId;
+  let ultraStats = {};
+  let bestCapture;
+  let ultraFrame;
+  let ultraView;
   const team = new Map();
   const matchupsAttribute = 'data-idledeck-matchups';
   const trainerAttribute = 'data-idledeck-trainer';
@@ -133,13 +139,78 @@
     return scoreCatalog;
   }
 
+  function postCatalog(message) {
+    bridge.postMessage('idledeck-catalog:' + JSON.stringify(message));
+  }
+
+  function askCatalog(task) {
+    if (catalogReplies.size >= 24) return Promise.resolve({retry: true});
+    const id = ++nextCatalogId;
+    return new Promise(resolve => {
+      const complete = detail => {
+        clearTimeout(timeout);
+        catalogReplies.delete(id);
+        resolve(detail);
+      };
+      const timeout = setTimeout(() => complete({retry: true}), 20_000);
+      catalogReplies.set(id, complete);
+      try { postCatalog({kind: 'request', id, task}); }
+      catch { complete({retry: true}); }
+    });
+  }
+
+  async function sharedCatalog(task) {
+    let reply = await askCatalog(task);
+    if (reply.retry) reply = await askCatalog(task);
+    return reply.retry ? runCatalogTask(task) : reply.value;
+  }
+
+  async function runCatalogTask(task) {
+    const catalog = await getScoreCatalog();
+    if (!catalog) return;
+    if (task.operation === 'score') {
+      const pokemon = task.pokemon;
+      const species = catalog.scoring.get(Number(pokemon.speciesId));
+      if (species) return scoreOf({nota: catalog.notaDePokemon(pokemon, species)});
+      return;
+    }
+    if (task.operation !== 'matchups') return;
+    const species = catalog.scoring.get(task.species_id);
+    const types = task.types.length ? task.types : [species?.type1, species?.type2].filter(Boolean);
+    const ranks = Object.create(null);
+    if (!types.length) return ranks;
+    const analyser = await import('/hunt-analyser.mjs');
+    for (const [slug, ids] of task.hunts) {
+      let rank = 2;
+      for (const id of ids) {
+        const wild = catalog.scoring.get(id);
+        if (!wild?.type1) continue;
+        const multiplier = analyser.melhorEfetividadeContra(types, wild.type1, wild.type2, task.chart);
+        if (multiplier >= 4) { rank = 0; break; }
+        if (multiplier >= 2) rank = 1;
+        else if (multiplier <= 0.5 && rank === 2) rank = 3;
+      }
+      if (rank !== 2) ranks[slug] = rank;
+    }
+    return ranks;
+  }
+
+  window.addEventListener('idledeck-catalog-job', async ({detail}) => {
+    if (!detail?.task || !Number.isSafeInteger(detail.ticket)) return;
+    let value;
+    try { value = await runCatalogTask(detail.task); }
+    catch {}
+    postCatalog({kind: 'result', ticket: detail.ticket, value: value ?? null});
+  });
+  window.addEventListener('idledeck-catalog-reply', ({detail}) => {
+    catalogReplies.get(detail?.id)?.(detail);
+  });
+
   function calculateScore(pokemon) {
     if (!pokemon?.ivs || !Number.isFinite(Number(pokemon.speciesId))) return;
-    return getScoreCatalog()?.then(catalog => {
-      const species = catalog?.scoring.get(Number(pokemon.speciesId));
-      if (!species) return;
-      return scoreOf({nota: catalog.notaDePokemon(pokemon, species)});
-    }).catch(() => undefined);
+    const {speciesId, iv, ivTotal, ivs, quality, qualidade, potencia, shiny, refino} = pokemon;
+    const input = {speciesId, iv, ivTotal, ivs, quality, qualidade, potencia, shiny, refino};
+    return sharedCatalog({operation: 'score', pokemon: input}).then(nota => scoreOf({nota})).catch(() => undefined);
   }
 
   function publishBalances(state, initial = false) {
@@ -152,6 +223,95 @@
     if (next.coins === undefined || (wallet && Object.keys(next).every(key => next[key] === wallet[key]))) return;
     wallet = next;
     report('balances', {balances: wallet});
+  }
+
+  const formatUltra = new Intl.NumberFormat('pt-BR');
+  const formatUltraScore = new Intl.NumberFormat('pt-BR', {maximumFractionDigits: 3});
+  const verifiedQuantity = value => Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+
+  function updateUltraStats(state, initial = false) {
+    if (!state) return;
+    if (initial) ultraStats = {};
+    ultraStats.xp = verifiedQuantity(state.xp) ?? ultraStats.xp;
+    ultraStats.nextXp = verifiedQuantity(state.xpProximo) ?? ultraStats.nextXp;
+    ultraStats.balls = verifiedQuantity(state.balls?.[4]) ?? ultraStats.balls;
+    ultraStats.potions = verifiedQuantity(state.items?.[70070]) ?? ultraStats.potions;
+    if (initial) {
+      if (state.balls) ultraStats.balls ??= 0;
+      if (state.items) ultraStats.potions ??= 0;
+      scheduleUltra();
+    }
+  }
+
+  function scheduleUltra() {
+    if (ultraFrame != null || document.hidden || !document.documentElement?.classList.contains('modo-ultra')) return;
+    ultraFrame = requestAnimationFrame(() => {
+      ultraFrame = undefined;
+      renderUltra();
+    });
+  }
+
+  function renderUltra() {
+    const panel = document.querySelector('#ultra[aria-hidden="false"] .ultra-caixa');
+    const status = panel?.querySelector('.ultra-status');
+    if (!status) return;
+    if (ultraView?.panel !== panel) {
+      const card = document.createElement('section');
+      card.className = 'idledeck-ultra-card';
+      card.setAttribute('aria-label', 'Resumo da conta');
+      card.innerHTML = `<div class="idledeck-ultra-identity"><strong></strong><span>ULTRA</span><small></small></div>
+        <div class="idledeck-ultra-progress" hidden><progress aria-label="XP do treinador"></progress><small></small></div>
+        <dl class="idledeck-ultra-metrics">
+          <div><dt>Coins</dt><dd></dd></div><div><dt>Gemas</dt><dd></dd></div>
+          <div><dt>Ultraballs</dt><dd></dd></div><div><dt>Poções Golden</dt><dd></dd></div>
+          <div><dt>Capturas</dt><dd></dd></div><div><dt>Diamantes</dt><dd></dd></div>
+        </dl>
+        <div class="idledeck-ultra-hunt" hidden><small>Hunt atual</small><strong></strong><span></span></div>
+        <div class="idledeck-ultra-best" hidden><small>Melhor captura no Deck</small><strong></strong></div>`;
+      status.before(card);
+      ultraView = {
+        panel, card, name: card.querySelector('.idledeck-ultra-identity strong'),
+        level: card.querySelector('.idledeck-ultra-identity small'),
+        xp: card.querySelector('.idledeck-ultra-progress'), metrics: card.querySelectorAll('dd'),
+        hunt: card.querySelector('.idledeck-ultra-hunt'), best: card.querySelector('.idledeck-ultra-best'),
+      };
+    }
+    const {card, name, level, xp, metrics, hunt, best} = ultraView;
+    card.hidden = !trainer;
+    if (!trainer) return;
+    const setText = (element, value) => { if (element.textContent !== value) element.textContent = value; };
+    const formatted = value => value == null ? '—' : formatUltra.format(value);
+    setText(name, trainer.name);
+    setText(level, 'Nv ' + formatted(trainer.level));
+    const {xp: earned, nextXp, balls, potions} = ultraStats;
+    xp.hidden = earned == null || !(nextXp > 0);
+    if (!xp.hidden) {
+      const bar = xp.firstElementChild;
+      if (bar.max !== nextXp) bar.max = nextXp;
+      const progress = Math.min(earned, nextXp);
+      if (bar.value !== progress || !bar.hasAttribute('value')) bar.value = progress;
+      setText(xp.lastElementChild, formatted(earned) + ' / ' + formatted(nextXp) + ' XP');
+    }
+    let captures;
+    try {
+      const data = JSON.parse(localStorage.getItem('sessao-hunt:' + trainer.name.toLowerCase()) ?? 'null');
+      if (Number.isSafeInteger(data?.capturas) && data.capturas >= 0) captures = data.capturas;
+    } catch {}
+    const values = [wallet?.coins, wallet?.gems, balls, potions, captures, wallet?.diamonds];
+    metrics.forEach((metric, index) => setText(metric, formatted(values[index])));
+    const location = place();
+    hunt.hidden = !location.hunt && !location.map;
+    setText(hunt.querySelector('strong'), location.hunt ?? location.map ?? '');
+    const target = encounter?.pokemon && Date.now() - lastCombat < 30000 ? encounter : null;
+    setText(hunt.lastElementChild, [location.hunt && location.map,
+      target && target.pokemon !== location.hunt && target.pokemon,
+      target?.level && 'Nv ' + formatted(target.level)].filter(Boolean).join(' · '));
+    best.hidden = bestCapture?.trainer !== trainer.name;
+    if (!best.hidden) {
+      const {details, score} = bestCapture;
+      setText(best.lastElementChild, [details.pokemon, details.level && 'Nv ' + formatted(details.level),
+        'Nota ' + formatUltraScore.format(score)].filter(Boolean).join(' · '));
+    }
   }
 
   function publishMatchups() {
@@ -169,31 +329,13 @@
       return;
     }
     root.setAttribute(matchupsAttribute, 'pending');
-    Promise.all([getScoreCatalog(), import('/hunt-analyser.mjs')]).then(([catalog, analyser]) => {
+    sharedCatalog({operation: 'matchups', species_id: Number(pokemon.speciesId), types: pokemon.tipos ?? [],
+      chart: request.catalog.chart, hunts: request.catalog.hunts}).then(ranks => {
       if (matchupRequest !== request) return;
-      if (!catalog) {
+      if (!ranks) {
         matchupSignature = undefined;
         root.removeAttribute(matchupsAttribute);
         return;
-      }
-      const species = catalog.scoring.get(Number(pokemon.speciesId));
-      const types = pokemon.tipos?.length ? pokemon.tipos : [species?.type1, species?.type2].filter(Boolean);
-      if (!types.length) {
-        root.removeAttribute(matchupsAttribute);
-        return;
-      }
-      const ranks = Object.create(null);
-      for (const [slug, ids] of request.catalog.hunts) {
-        let rank = 2;
-        for (const id of ids) {
-          const wild = catalog.scoring.get(id);
-          if (!wild?.type1) continue;
-          const multiplier = analyser.melhorEfetividadeContra(types, wild.type1, wild.type2, request.catalog.chart);
-          if (multiplier >= 4) { rank = 0; break; }
-          if (multiplier >= 2) rank = 1;
-          else if (multiplier <= 0.5 && rank === 2) rank = 3;
-        }
-        if (rank !== 2) ranks[slug] = rank;
       }
       root.setAttribute(matchupsAttribute, JSON.stringify({active: signature, ranks}));
     }).catch(() => {
@@ -223,6 +365,7 @@
     trainer = {name, level};
     document.documentElement?.setAttribute(trainerAttribute, name);
     report('trainer', trainer);
+    scheduleUltra();
   }
 
   function huntMap(entry) {
@@ -321,6 +464,10 @@
   }
 
   function finishCapture(pending, score) {
+    if (score != null && trainer && (bestCapture?.trainer !== trainer.name || score > bestCapture.score)) {
+      bestCapture = {trainer: trainer.name, details: pending.details, score};
+      scheduleUltra();
+    }
     if (pending.shiny || score > 3.5) {
       log(pending.shiny ? 'shiny_captured' : 'capture', {...pending.details, score, timestamp: pending.at}, pending.where);
     }
@@ -411,14 +558,16 @@
     const needsEncounterDetails = encounter?.slot != null && (!encounter.pokemon || encounter.level == null);
     if (kind === 'campo' && !needsEncounterDetails
       && !/"(?:sh|centro)"\s*:\s*(?:true|1)(?!\d)|"fora"\s*:\s*\[[^\]]/.test(text)) return;
-    if (kind === 'estado' && !/"(?:huntSlug|noCentro|casa|boss|safari|mistico|activeId|pkMud|pkFora|pokemons|gold|orbs|diamonds|nick)"\s*:/.test(text)
+    if (kind === 'estado' && !/"(?:huntSlug|noCentro|casa|boss|safari|mistico|activeId|pkMud|pkFora|pokemons|gold|orbs|diamonds|nick|xp|xpProximo|balls|items)"\s*:/.test(text)
       && (!pendingScores.size || !text.includes('"pokemons"'))) return;
     let packet;
     try { packet = JSON.parse(text); } catch { return; }
     if (kind === 'welcome') {
       const state = packet.estado;
       identify(state?.nick, state?.level);
+      if (trainer) report('connected', {name: trainer.name});
       publishBalances(state, true);
+      updateUltraStats(state, true);
       activeId = undefined;
       team.clear();
       matchupSignature = undefined;
@@ -447,6 +596,7 @@
     } else if (kind === 'estado') {
       identify(packet.estado?.nick ?? trainer?.name, packet.estado?.level ?? trainer?.level);
       publishBalances(packet.estado);
+      updateUltraStats(packet.estado);
       updateTeam(packet.estado);
       updatePosition(packet.estado);
       resolveScores(packet.estado);
@@ -512,6 +662,7 @@
           combatTimer = undefined;
           sightings.clear();
           pendingScores.clear();
+          scheduleUltra();
           report('disconnected', {});
         });
       }
@@ -523,9 +674,19 @@
     const root = document.documentElement;
     root.setAttribute(trainerAttribute, trainer?.name ?? '');
     const style = document.createElement('style');
-    style.textContent = '.idledeck-background #cena { visibility: hidden !important; }';
+    style.nonce = document.querySelector('script[nonce]')?.nonce ?? '';
+    style.textContent = `.idledeck-background #cena { visibility: hidden !important; }\n${IDLEDECK_ULTRA_CSS}`;
     document.head.append(style);
-    const updateScene = () => root.classList.toggle('idledeck-background', document.hidden);
+    const ultra = document.getElementById('ultra');
+    if (ultra) {
+      new MutationObserver(records => {
+        if (records.some(({target}) => !ultraView?.card.contains(target))) scheduleUltra();
+      }).observe(ultra, {childList: true, subtree: true, attributes: true, attributeFilter: ['aria-hidden']});
+    }
+    const updateScene = () => {
+      root.classList.toggle('idledeck-background', document.hidden);
+      scheduleUltra();
+    };
     document.addEventListener('visibilitychange', updateScene);
     updateScene();
 
@@ -538,7 +699,11 @@
       if (records.some(record => record.attributeName === 'data-idledeck-catching')) {
         report('catch', {running: root.hasAttribute('data-idledeck-catching')});
       }
-      if (records.some(record => record.attributeName === 'class')) publishContext();
+      if (records.some(record => record.attributeName === 'class')) {
+        if (!root.classList.contains('modo-ultra')) ultraView = undefined;
+        scheduleUltra();
+        publishContext();
+      }
       if (records.some(record => record.target !== root)
         && gameSocket?.readyState === WebSocket.OPEN) {
         identify(document.getElementById('tr-nick')?.textContent, document.getElementById('tr-level')?.textContent);

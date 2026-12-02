@@ -38,12 +38,20 @@
       <button type="button" id="resume-action">Retomar conta</button>
     </section>
     <label class="presence-setting"><input type="checkbox" id="discord-activity"> Anti-AFK do Discord durante o uso do Deck</label>
+    <p class="usage" id="shared-usage" hidden></p>
     <section id="accounts" aria-label="Configuração das quatro contas"></section>
   </main>
   <main id="logs" hidden>
     <div class="page-heading">
-      <div><h2>Logs de atividade</h2>
-        <p>Shinies, capturas com nota acima de 3,500 e drops raros da Outland.</p></div>
+      <h2>Logs</h2>
+    </div>
+    <div class="log-switch" role="group" aria-label="Tipo de log">
+      <button type="button" id="activity-tab" aria-controls="activity-log" aria-pressed="true">Atividade</button>
+      <button type="button" id="system-tab" aria-controls="system-log" aria-pressed="false">Sistema</button>
+    </div>
+    <section id="activity-log" aria-label="Logs de atividade">
+    <div class="page-heading">
+      <p>Shinies, capturas com nota acima de 3,500 e drops raros da Outland.</p>
       <div class="journal-controls">
         <select id="journal-filter" aria-label="Filtrar log por conta">
           <option value="">Todas as contas</option>
@@ -63,6 +71,21 @@
         </div>
       </form>
     </dialog>
+    </section>
+    <section id="system-log" aria-label="Logs de sistema" hidden>
+      <div class="page-heading">
+        <h3>Conexões das contas</h3>
+        <label>Conta <select id="system-filter">
+          <option value="">Todas</option>
+          <option value="0">Conta 1</option>
+          <option value="1">Conta 2</option>
+          <option value="2">Conta 3</option>
+          <option value="3">Conta 4</option>
+        </select></label>
+      </div>
+      <ul id="connection-status" class="log-list" hidden></ul>
+      <ol id="system-history" class="log-list"></ol>
+    </section>
   </main>
   <template id="account-template">
     <form>
@@ -74,14 +97,16 @@
       <p class="location" hidden></p>
       <p class="location wild-target" hidden></p>
       <p class="location balances" hidden></p>
+      <p class="session-time" hidden></p>
       <fieldset>
-        <legend>Extensões</legend>
+        <legend>Opções da conta</legend>
         <label><input name="hunt" type="checkbox"> PokeCatch [SEMANAL]</label>
         <label><input name="rotom" type="checkbox"> Rotom Sniper</label>
+        <label title="Ao trocar de perfil, talvez seja preciso entrar no jogo uma vez."><input name="shared" type="checkbox"> Compartilhar processos WebView2</label>
       </fieldset>
       <p class="usage" hidden></p>
       <footer>
-        <button type="submit">Salvar extensões</button>
+        <button type="submit">Salvar opções</button>
         <button type="button" class="open">Abrir conta</button>
         <button type="button" class="close" hidden>Encerrar sessão</button>
       </footer>

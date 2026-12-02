@@ -159,9 +159,20 @@ fn extension_id(extension: &ICoreWebView2BrowserExtension) -> Result<String, Str
     Ok(CoTaskMemPWSTR::from(id).to_string())
 }
 
-pub fn configure(game: &Webview, packages: [Package; 2]) -> Result<(), String> {
+fn verify_profile(profile: &ICoreWebView2Profile7, expected: Option<&str>) -> Result<(), String> {
+    let Some(expected) = expected else { return Ok(()); };
+    let mut name = windows_core::PWSTR::null();
+    unsafe { profile.ProfileName(&mut name) }.map_err(super::message)?;
+    if CoTaskMemPWSTR::from(name).to_string() != expected {
+        return Err("O WebView2 não abriu o perfil solicitado. Atualize o runtime ou use o perfil anterior.".into());
+    }
+    Ok(())
+}
+
+pub fn configure(game: &Webview, packages: [Package; 2], name: Option<String>) -> Result<(), String> {
     on_webview(game, move |native| {
         let profile = profile(&native).map_err(super::message)?;
+        verify_profile(&profile, name.as_deref())?;
         let installed = installed(&profile)?;
         for package in packages {
             let mut found = false;
@@ -189,7 +200,8 @@ pub fn on_webview<T: Send + 'static>(
 }
 
 pub fn open_rotom(
-    app: &AppHandle, game: &Webview, account: usize, label: &str, position: LogicalPosition<f64>, args: &str,
+    app: &AppHandle, game: &Webview, account: usize, label: &str, position: LogicalPosition<f64>,
+    folder: PathBuf, args: String, name: Option<String>,
 ) -> Result<(), String> {
     let id = on_webview(game, |native| {
         let profile = profile(&native).map_err(super::message)?;
@@ -203,19 +215,21 @@ pub fn open_rotom(
     }
     let page = format!("chrome-extension://{id}/cockpit.html");
     let url = page.parse().map_err(super::message)?;
-    let profile = super::data_root(app)?.join("profiles").join(game.label());
     let window = app.get_window("deck").ok_or("Janela do IdleDeck indisponível.")?;
     let view = window.add_child(
         WebviewBuilder::new(label, WebviewUrl::External("about:blank".parse().unwrap()))
-            .data_directory(profile)
+            .data_directory(folder)
             .browser_extensions_enabled(true)
-            .additional_browser_args(args)
+            .additional_browser_args(&args)
             .initialization_script(ROTOM_STATUS)
             .focused(false),
         position, LogicalSize::new(1.0, 1.0),
     ).map_err(super::message)?;
     let result = (|| {
         view.hide().map_err(super::message)?;
+        if name.is_some() {
+            on_webview(&view, move |native| verify_profile(&profile(&native).map_err(super::message)?, name.as_deref()))?;
+        }
         super::activity::listen_rotom(app, &view, account, page)?;
         view.navigate(url).map_err(super::message)
     })();
