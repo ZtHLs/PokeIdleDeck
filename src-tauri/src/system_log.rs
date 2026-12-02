@@ -91,9 +91,25 @@ fn save(app: &AppHandle) -> Result<(), String> {
     let _write = writer.0.lock().map_err(super::message)?;
     let entries = app.state::<Mutex<super::Deck>>().lock().map_err(super::message)?.system_log.clone();
     if entries.is_empty() { return Ok(()); }
+    write(app, &entries)
+}
+
+pub(super) fn clear(app: &AppHandle) -> Result<super::Snapshot, String> {
+    let writer = app.state::<Writer>();
+    let _write = writer.0.lock().map_err(super::message)?;
+    let state = app.state::<Mutex<super::Deck>>();
+    let mut deck = state.lock().map_err(super::message)?;
+    let empty = VecDeque::new();
+    write(app, &empty)?;
+    deck.system_log = empty;
+    deck.system_log_generation += 1;
+    Ok(super::snapshot(app, &deck))
+}
+
+fn write(app: &AppHandle, entries: &VecDeque<Entry>) -> Result<(), String> {
     let root = super::data_root(app)?;
     fs::create_dir_all(&root).map_err(super::message)?;
     let pending = root.join("system-log.tmp");
-    fs::write(&pending, serde_json::to_vec(&entries).map_err(super::message)?).map_err(super::message)?;
+    fs::write(&pending, serde_json::to_vec(entries).map_err(super::message)?).map_err(super::message)?;
     fs::rename(pending, root.join("system-log.json")).map_err(super::message)
 }

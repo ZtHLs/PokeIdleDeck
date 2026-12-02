@@ -12,7 +12,7 @@
     <div class="brand">
       <img class="mark" src="pokebola.png" width="38" height="38" alt="">
       <h1><span class="brand-name">PokeIdle</span><span class="brand-deck">Deck</span><span class="brand-spark" aria-hidden="true">✦</span></h1>
-      <span id="mode" class="mode"></span>
+      <span id="mode" class="mode" hidden></span>
     </div>
     <nav id="navigation" aria-label="Contas e painel"></nav>
     <div class="actions" id="actions" hidden>
@@ -32,18 +32,13 @@
       </div>
       <button type="button" id="measure">Medir consumo</button>
     </div>
-    <section id="resume" class="resume" aria-labelledby="resume-title" hidden>
-      <img src="pokebola.png" width="34" height="34" alt="">
-      <div><h3 id="resume-title">Último treinador</h3><p id="resume-identity"></p></div>
-      <button type="button" id="resume-action">Retomar conta</button>
-    </section>
-    <label class="presence-setting"><input type="checkbox" id="discord-activity"> Anti-AFK do Discord durante o uso do Deck</label>
     <p class="usage" id="shared-usage" hidden></p>
     <section id="accounts" aria-label="Configuração das quatro contas"></section>
   </main>
   <main id="logs" hidden>
     <div class="page-heading">
       <h2>Logs</h2>
+      <label class="presence-setting"><input type="checkbox" id="discord-activity"> Anti-Afk Device</label>
     </div>
     <div class="log-switch" role="group" aria-label="Tipo de log">
       <button type="button" id="activity-tab" aria-controls="activity-log" aria-pressed="true">Atividade</button>
@@ -61,31 +56,34 @@
     </div>
     <p id="extensions-status" role="status"></p>
     <ol id="journal"></ol>
-    <dialog id="journal-confirm" aria-labelledby="journal-confirm-title">
+    </section>
+    <section id="system-log" aria-label="Logs de sistema" hidden>
+      <div class="page-heading">
+        <h3>Conexões das contas</h3>
+        <div class="journal-controls">
+          <label>Conta <select id="system-filter">
+            <option value="">Todas</option>
+            <option value="0">Conta 1</option>
+            <option value="1">Conta 2</option>
+            <option value="2">Conta 3</option>
+            <option value="3">Conta 4</option>
+          </select></label>
+          <button type="button" id="system-clear" disabled>Limpar logs</button>
+        </div>
+      </div>
+      <ul id="connection-status" class="log-list" hidden></ul>
+      <ol id="system-history" class="log-list"></ol>
+    </section>
+    <dialog id="log-confirm" aria-labelledby="log-confirm-title" aria-describedby="log-confirm-message">
       <form method="dialog">
-        <h2 id="journal-confirm-title">Limpar logs</h2>
-        <p>Apagar o histórico de todas as contas?</p>
+        <h2 id="log-confirm-title">Limpar logs</h2>
+        <p id="log-confirm-message"></p>
         <div class="journal-controls">
           <button value="cancel" autofocus>Cancelar</button>
           <button value="clear" class="danger">Apagar histórico</button>
         </div>
       </form>
     </dialog>
-    </section>
-    <section id="system-log" aria-label="Logs de sistema" hidden>
-      <div class="page-heading">
-        <h3>Conexões das contas</h3>
-        <label>Conta <select id="system-filter">
-          <option value="">Todas</option>
-          <option value="0">Conta 1</option>
-          <option value="1">Conta 2</option>
-          <option value="2">Conta 3</option>
-          <option value="3">Conta 4</option>
-        </select></label>
-      </div>
-      <ul id="connection-status" class="log-list" hidden></ul>
-      <ol id="system-history" class="log-list"></ol>
-    </section>
   </main>
   <template id="account-template">
     <form>
@@ -93,6 +91,10 @@
         <span class="card-mark" aria-hidden="true"></span>
         <div><h3></h3><p class="trainer" hidden></p></div>
         <span class="session-state"></span>
+        <div class="card-actions">
+          <button type="button" class="open">Abrir conta</button>
+          <button type="button" class="close" hidden>Encerrar sessão</button>
+        </div>
       </div>
       <p class="location" hidden></p>
       <p class="location wild-target" hidden></p>
@@ -100,16 +102,11 @@
       <p class="session-time" hidden></p>
       <fieldset>
         <legend>Opções da conta</legend>
-        <label><input name="hunt" type="checkbox"> PokeCatch [SEMANAL]</label>
-        <label><input name="rotom" type="checkbox"> Rotom Sniper</label>
-        <label title="Ao trocar de perfil, talvez seja preciso entrar no jogo uma vez."><input name="shared" type="checkbox"> Compartilhar processos WebView2</label>
+        <label><input name="hunt" type="checkbox"> DexHunt</label>
+        <label><input name="rotom" type="checkbox"> PokeSniper</label>
+        <label title="Compartilha processos WebView2. Ao trocar de perfil, talvez seja preciso entrar no jogo uma vez."><input name="shared" type="checkbox"> Modo Desempenho</label>
       </fieldset>
       <p class="usage" hidden></p>
-      <footer>
-        <button type="submit">Salvar opções</button>
-        <button type="button" class="open">Abrir conta</button>
-        <button type="button" class="close" hidden>Encerrar sessão</button>
-      </footer>
     </form>
   </template>
 </body>

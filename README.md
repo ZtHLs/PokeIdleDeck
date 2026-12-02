@@ -5,8 +5,8 @@
 ## Comece sua jornada
 
 1. Gere o `PokeIdleDECK.exe` com o [build.bat](./build.bat) seguindo os passos abaixo e abra o arquivo gerado.
-2. Em **Configurações**, escolha um espaço de 1 a 4 e salve as extensões que deseja usar.
-3. Clique em **Abrir** e entre no PokéIdle pelo próprio jogo. Use um espaço diferente para cada treinador. Depois do primeiro login identificado, **Retomar conta** reabre o perfil do último treinador salvo no aplicativo.
+2. Em **Configurações**, escolha um espaço de 1 a 4 e marque as extensões que deseja usar. As opções são salvas automaticamente.
+3. Clique em **Abrir conta** no cabeçalho do cartão e entre no PokéIdle pelo próprio jogo. Use um espaço diferente para cada treinador.
 4. Use as quatro abas do topo para alternar entre as contas. Os nomes são identificados ao conectar. Em **Configurações**, os pontos verdes mostram as sessões que seguem abertas, e **Encerrar sessão** libera os recursos daquele perfil.
 
 No PokeCatch, a meta da sessão pode ser editada entre o total semanal confirmado mais um e o máximo alcançável nas hunts liberadas. Deixe o campo vazio para seguir sem limite.
@@ -41,8 +41,8 @@ Os arquivos ficam em `src-tauri/target/x86_64-pc-windows-msvc/release/`. O insta
 
 | Ferramenta | Como usar |
 | --- | --- |
-| **PokeCatch [SEMANAL]** | Abra a conta e clique em **PokeCatch**. O painel abre em Ultra Economia. Use o botão do jogo para sair do modo enquanto o painel estiver aberto. |
-| **Rotom Sniper** | Marque a extensão no cartão da conta e salve. O PokeIdleDECK baixa a versão disponível na [Chrome Web Store](https://chromewebstore.google.com/detail/rotom-sniper-assistente-p/olccbpdjdkbfgondiiaicmlifhbcggmk) na primeira ativação e verifica a assinatura do pacote. Abra a conta e clique em **Rotom Sniper** para acessar o cockpit. |
+| **DexHunt** | Abra a conta e clique em **PokeCatch**. O painel abre em Ultra Economia. Use o botão do jogo para sair do modo enquanto o painel estiver aberto. |
+| **PokeSniper** | Marque a extensão no cartão da conta. O PokeIdleDECK baixa a versão disponível na [Chrome Web Store](https://chromewebstore.google.com/detail/rotom-sniper-assistente-p/olccbpdjdkbfgondiiaicmlifhbcggmk) na primeira ativação e verifica a assinatura do pacote. Na conta aberta, clique em **Rotom Sniper** para acessar o cockpit. |
 
 O login é feito diretamente no jogo em cada perfil. O Google pode bloquear a autenticação em navegadores incorporados. Use um método oferecido na tela de login. As extensões são configuradas por conta. Para alterar quais estão habilitadas, encerre a sessão correspondente, salve os ajustes e abra a conta novamente. Com o Rotom instalado, o aplicativo consulta a loja uma vez ao iniciar. Uma versão nova é preparada em segundo plano e aplicada antes da próxima abertura de conta com todas as sessões encerradas, ou na próxima abertura do aplicativo.
 
@@ -50,11 +50,13 @@ O login é feito diretamente no jogo em cada perfil. O Google pode bloquear a au
 
 Os cartões mostram o treinador, o mapa, a hunt e o Pokémon selvagem com o nível do encontro quando o jogo o informa. A aba **Logs** reúne shinies, drops raros da Outland e capturas com nota maior que 3,500. Avistamentos em Cerulean ficam fora do histórico. Os registros incluem data, hora local, conta, mapa, hunt e o nível quando informado pelo jogo. As capturas incluem a nota quando disponível. O filtro permite ver uma conta por vez, e o painel indica as extensões habilitadas e em execução. Até 120 registros são salvos ao encerrar o aplicativo. Use **Limpar logs** para apagar o histórico de todas as contas.
 
+Em **Logs → Sistema**, **Limpar logs** apaga o histórico de conexões de todas as contas após confirmar.
+
 ## Modo de descanso
 
 O painel abre sem carregar nenhuma página do jogo. Uma conta só cria seu WebView ao ser aberta. Ao trocar de conta, abrir **Configurações** ou **Logs** ou ir para a bandeja, o PokeIdleDECK oculta a página fora de foco e desativa a exibição da cena. As sessões abertas continuam conectadas, e os temporizadores de segundo plano ficam liberados nos perfis com PokéCatch ou Rotom Sniper habilitado. **Encerrar sessão** fecha o WebView daquela conta, e a autenticação fica salva no perfil para a próxima abertura.
 
-Contas novas usam **Compartilhar processos WebView2** por padrão. Cada conta tem um perfil próprio dentro do ambiente compartilhado. Para ativar a opção em uma conta existente, encerre a sessão no Deck, marque a opção e salve. Entre no jogo uma vez no novo perfil. Desmarcar a opção volta a usar o perfil anterior com os dados que estavam salvos nele.
+Contas novas usam **Modo Desempenho** por padrão. O modo compartilha os processos WebView2 e mantém um perfil para cada conta. Para ativá-lo em uma conta existente, encerre a sessão no Deck e marque a opção. O Deck salva a mudança automaticamente. Entre no jogo uma vez no novo perfil. Desmarcar a opção volta a usar o perfil anterior com os dados que estavam salvos nele.
 
 Cada conta inicia com Modo Economia e Modo Otimizado no jogo. O WebView2 recebe uma meta de memória baixa para páginas ocultas e sessões em Economia ou Ultra Economia. O aplicativo também escolhe a política de temporizadores do navegador conforme o hardware.
 

@@ -5,7 +5,6 @@
 
   let firstLoad = false;
   let preferences;
-  // The game's own startup reads the Economy preference before rendering.
   try {
     if (!sessionStorage.getItem('idledeck-performance-initialized')) {
       firstLoad = true;
@@ -117,7 +116,6 @@
       full.set(entry.pokeId, entry);
     }
     lineage.anotarLinhagemDaNota(species, id => full.get(id), mega.elosMegaDaNota(species));
-    // Retain scoring fields only. Sprite, attack and loot catalogs stay with the game.
     const scoring = new Map();
     for (const [id, entry] of full) {
       scoring.set(Number(id), {

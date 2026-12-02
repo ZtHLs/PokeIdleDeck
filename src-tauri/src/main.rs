@@ -21,7 +21,6 @@ const GAME: &str = "https://pokeidle.io/app";
 const STANDARD_FLAGS: &str = "--mute-audio --disable-audio-output --disable-background-timer-throttling";
 const ECONOMY_FLAGS: &str = "--mute-audio --disable-audio-output";
 const BACKGROUND: &str = concat!("const IDLEDECK_ULTRA_CSS = `", include_str!("ultra.css"), "`;\n", include_str!("background.js"));
-// Match the compact navigation breakpoint in dist/deck.css.
 const HEADER: f64 = 154.0;
 const COMPACT_HEADER: f64 = 206.0;
 const COMPACT_WIDTH: f64 = 660.0;
@@ -54,6 +53,7 @@ struct Deck {
     journal: VecDeque<activity::Entry>,
     connections: [system_log::Connection; COUNT],
     system_log: VecDeque<system_log::Entry>,
+    system_log_generation: u64,
     economy: bool,
 }
 
@@ -65,6 +65,7 @@ struct Snapshot {
     journal: VecDeque<activity::Entry>,
     connections: [system_log::Connection; COUNT],
     system_log: VecDeque<system_log::Entry>,
+    system_log_generation: u64,
     accounts: [Account; COUNT],
     active: [bool; COUNT],
     rotom_open: [bool; COUNT],
@@ -89,6 +90,7 @@ fn snapshot(app: &AppHandle, deck: &Deck) -> Snapshot {
         journal: deck.journal.clone(),
         connections: deck.connections.clone(),
         system_log: deck.system_log.clone(),
+        system_log_generation: deck.system_log_generation,
         accounts: deck.accounts.clone(),
         active: std::array::from_fn(|index| app.get_webview(&account_view(index)).is_some()),
         rotom_open: std::array::from_fn(|index| app.get_webview(&cockpit_view(index)).is_some()),
@@ -113,7 +115,6 @@ fn detect_economy() -> bool {
 }
 
 fn browser_args(economy: bool, account: &Account) -> &'static str {
-    // The game and the sniper cockpit share this profile and must use the same arguments.
     if economy && !account.hunt && !account.rotom { ECONOMY_FLAGS } else { STANDARD_FLAGS }
 }
 
@@ -232,6 +233,12 @@ fn clear_journal(webview: Webview, app: AppHandle, state: State<Mutex<Deck>>) ->
     activity::write_journal(&app, &empty)?;
     deck.journal = empty;
     Ok(snapshot(&app, &deck))
+}
+
+#[tauri::command]
+fn clear_system_log(webview: Webview, app: AppHandle) -> Result<Snapshot, String> {
+    require_dashboard(&webview)?;
+    system_log::clear(&app)
 }
 
 #[tauri::command]
@@ -501,7 +508,7 @@ fn main() {
         .manage(presence::Presence::default())
         .manage(catalog::Catalog::default())
         .setup(setup)
-        .invoke_handler(tauri::generate_handler![presence::discord_activity, get_deck, clear_journal, save_account, select_account, close_account, account_tool, account_usage])
+        .invoke_handler(tauri::generate_handler![presence::discord_activity, get_deck, clear_journal, clear_system_log, save_account, select_account, close_account, account_tool, account_usage])
         .build(tauri::generate_context!());
     match result {
         Ok(app) => app.run(|app, event| {

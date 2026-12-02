@@ -169,18 +169,18 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             let Some(transition) = deck.connections[account].connected(trainer) else { return; };
             let entry = super::system_log::record(&mut deck, account, transition);
             let connection = deck.connections[account].clone();
+            let generation = deck.system_log_generation;
             drop(deck);
             super::system_log::save_later(app);
-            notify(app, "deck-system", (account, connection, entry));
+            notify(app, "deck-system", (account, connection, entry, generation));
         }
         Report::Disconnected => {
             let transition = deck.connections[account].disconnected(super::system_log::Kind::Disconnected);
             let update = transition.map(|transition| {
                 let entry = super::system_log::record(&mut deck, account, transition);
-                (account, deck.connections[account].clone(), entry)
+                (account, deck.connections[account].clone(), entry, deck.system_log_generation)
             });
             deck.trainers[account] = None;
-            // The WebView can stay in ultra mode while the socket is reconnecting.
             let previous = &deck.sessions[account];
             let session = Session { ultra: previous.ultra, economy: previous.economy,
                 optimized: previous.optimized, rotom_running: previous.rotom_running,

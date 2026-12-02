@@ -11,7 +11,9 @@ const status = get('status');
 const journal = get('journal');
 const journalFilter = get('journal-filter');
 const journalClear = get('journal-clear');
-const journalConfirm = get('journal-confirm');
+const systemClear = get('system-clear');
+const logConfirm = get('log-confirm');
+const logConfirmMessage = get('log-confirm-message');
 const activityLog = get('activity-log');
 const systemLog = get('system-log');
 const systemFilter = get('system-filter');
@@ -24,6 +26,9 @@ const time = new Intl.DateTimeFormat('pt-BR', {hour: '2-digit', minute: '2-digit
 let current;
 let page = 'settings';
 let busy = false;
+let accountSave;
+let clearLogCommand;
+let pendingSystemUpdates;
 let clock;
 
 const discordActivity = get('discord-activity');
@@ -58,26 +63,51 @@ function notice(value, error = false) {
   status.dataset.error = error;
 }
 
-async function run(command, args = {}, {pending = '', success = '', nextPage = page} = {}) {
-  if (busy) return;
-  busy = true;
-  document.body.setAttribute('aria-busy', 'true');
+function setBusy(value) {
+  busy = value;
+  if (value) document.body.setAttribute('aria-busy', 'true');
+  else document.body.removeAttribute('aria-busy');
+  accounts.querySelectorAll('fieldset').forEach((fieldset, index) => {
+    fieldset.disabled = value || current.active[index];
+  });
+}
+
+async function run(operation, {pending = '', success = '', nextPage = page, redraw = true} = {}) {
+  if (busy) return false;
+  setBusy(true);
   notice(pending);
   try {
-    current = await invoke(command, args);
+    current = await operation();
     page = nextPage;
-    render();
+    if (redraw) render();
     notice(success);
+    return true;
   } catch (error) {
     notice(String(error), true);
+    return false;
   } finally {
-    document.body.removeAttribute('aria-busy');
-    busy = false;
+    setBusy(false);
   }
 }
 
-function open(index) {
-  return run('select_account', {index}, {pending: current.active[index] ? '' : 'Abrindo sessão…'});
+async function saveAccount(index, card, input) {
+  const {hunt, rotom, shared} = card.elements;
+  const previous = current.accounts[index];
+  const account = {hunt: hunt.checked, rotom: rotom.checked, shared: shared.checked};
+  accountSave = run(() => invoke('save_account', {index, account}), {
+    pending: account.rotom && !previous.rotom ? 'Preparando PokeSniper…' : 'Salvando opções…',
+    success: 'Opções da conta salvas.',
+    redraw: false,
+  });
+  if (!(await accountSave)) input.checked = previous[input.name];
+  accountSave = undefined;
+}
+
+async function open(index) {
+  if (accountSave && !(await accountSave)) return;
+  return run(() => invoke('select_account', {index}), {
+    pending: current.active[index] ? '' : 'Abrindo sessão…',
+  });
 }
 
 function openPage(name) {
@@ -86,12 +116,12 @@ function openPage(name) {
     page = name;
     render();
   } else {
-    run('select_account', {index: null}, {nextPage: name});
+    run(() => invoke('select_account', {index: null}), {nextPage: name});
   }
 }
 
 function close(index) {
-  run('close_account', {index}, {nextPage: 'settings'});
+  run(() => invoke('close_account', {index}), {nextPage: 'settings'});
 }
 
 function accountLabel(index) {
@@ -200,6 +230,7 @@ function syncSessionClock() {
 }
 
 function renderSystemLog() {
+  systemClear.disabled = !current.system_log.length;
   const selected = systemFilter.value;
   const visible = index => selected === '' || Number(selected) === index;
   const active = current.connections.flatMap((connection, index) => {
@@ -297,12 +328,6 @@ function renderJournal() {
   journal.append(fragment);
 }
 
-function renderResume() {
-  const resume = current.resume;
-  get('resume').hidden = !resume;
-  if (resume) get('resume-identity').textContent = resume.name + ' · Conta ' + (resume.account + 1);
-}
-
 function render() {
   const {selected, active, cockpit} = current;
   renderMode();
@@ -319,7 +344,6 @@ function render() {
   accounts.replaceChildren();
   get('shared-usage').hidden = true;
   measure.disabled = !active.some(Boolean);
-  renderResume();
   get('session-summary').textContent = active.filter(Boolean).length + ' de 4 sessões abertas';
   current.accounts.forEach((account, index) => {
     const tab = button('', () => open(index));
@@ -346,22 +370,15 @@ function render() {
       card.elements.hunt.checked = account.hunt;
       card.elements.rotom.checked = account.rotom;
       card.elements.shared.checked = account.shared;
-      card.querySelector('fieldset').disabled = active[index];
-      card.querySelector('[type=submit]').hidden = active[index];
+      const options = card.querySelector('fieldset');
+      options.disabled = busy || active[index];
+      options.addEventListener('change', event => saveAccount(index, card, event.target));
       const openButton = card.querySelector('.open');
       openButton.textContent = active[index] ? 'Mostrar conta' : 'Abrir conta';
       openButton.addEventListener('click', () => open(index));
       const closeButton = card.querySelector('.close');
       closeButton.hidden = !active[index];
       closeButton.addEventListener('click', () => close(index));
-      card.addEventListener('submit', event => {
-        event.preventDefault();
-        const {hunt, rotom, shared} = card.elements;
-        run('save_account', {index, account: {hunt: hunt.checked, rotom: rotom.checked, shared: shared.checked}}, {
-          pending: rotom.checked && !account.rotom ? 'Preparando Rotom Sniper…' : '',
-          success: 'Opções da conta salvas.',
-        });
-      });
       accounts.append(card);
     }
     renderTrainer(index);
@@ -384,11 +401,8 @@ function render() {
 
 function renderMode() {
   const mode = get('mode');
-  if (current.selected === null) {
-    mode.textContent = current.economy ? 'Economia do Deck' : 'Modo balanceado do Deck';
-    mode.dataset.economy = current.economy;
-    return;
-  }
+  mode.hidden = current.selected === null;
+  if (mode.hidden) return;
   const {ultra, economy, optimized} = current.sessions[current.selected];
   const modes = [ultra ? 'Ultra Economia' : economy && 'Economia', optimized && 'Otimizado'].filter(Boolean);
   mode.textContent = modes.join(' + ') || 'Modo padrão';
@@ -397,7 +411,7 @@ function renderMode() {
 
 measure.addEventListener('click', async () => {
   if (busy) return;
-  busy = true;
+  setBusy(true);
   measure.disabled = true;
   notice('Medindo o consumo das contas…');
   try {
@@ -425,19 +439,16 @@ measure.addEventListener('click', async () => {
   } catch (error) {
     notice(String(error), true);
   } finally {
-    busy = false;
+    setBusy(false);
     measure.disabled = !current.active.some(Boolean);
   }
-});
-get('resume-action').addEventListener('click', () => {
-  if (current?.resume) open(current.resume.account);
 });
 get('close-active').addEventListener('click', () => {
   if (current.selected !== null) close(current.selected);
 });
 actions.addEventListener('click', event => {
   const tool = event.target.closest('[data-tool]')?.dataset.tool;
-  if (tool) run('account_tool', {tool});
+  if (tool) run(() => invoke('account_tool', {tool}));
 });
 journalFilter.addEventListener('change', () => { if (current) renderJournal(); });
 for (const system of [false, true]) {
@@ -455,14 +466,29 @@ for (const system of [false, true]) {
   });
 }
 systemFilter.addEventListener('change', renderSystemLog);
+function confirmClearLog(command, message) {
+  if (busy) return;
+  clearLogCommand = command;
+  logConfirmMessage.textContent = message;
+  logConfirm.returnValue = '';
+  logConfirm.showModal();
+}
 journalClear.addEventListener('click', () => {
-  if (!busy && current?.journal.length) {
-    journalConfirm.returnValue = '';
-    journalConfirm.showModal();
-  }
+  confirmClearLog('clear_journal', 'Apagar o histórico de atividade de todas as contas?');
 });
-journalConfirm.addEventListener('close', () => {
-  if (journalConfirm.returnValue === 'clear') run('clear_journal', {}, {success: 'Histórico apagado.'});
+systemClear.addEventListener('click', () => {
+  confirmClearLog('clear_system_log', 'Apagar o histórico de sistema de todas as contas?');
+});
+logConfirm.addEventListener('close', async () => {
+  if (logConfirm.returnValue !== 'clear' || busy) return;
+  const command = clearLogCommand;
+  if (command === 'clear_system_log') pendingSystemUpdates = [];
+  await run(() => invoke(command), {success: 'Histórico apagado.'});
+  if (command === 'clear_system_log') {
+    const updates = pendingSystemUpdates;
+    pendingSystemUpdates = undefined;
+    updates.forEach(applySystemUpdate);
+  }
 });
 events.listen('deck-trainer', ({payload: [index, trainer]}) => {
   if (!current) return;
@@ -473,11 +499,6 @@ events.listen('deck-trainer', ({payload: [index, trainer]}) => {
     renderExtensionStatus();
     renderJournal();
   }
-});
-events.listen('deck-resume', ({payload}) => {
-  if (!current) return;
-  current.resume = payload;
-  renderResume();
 });
 events.listen('deck-session', ({payload: [index, session]}) => {
   if (!current) return;
@@ -491,8 +512,8 @@ events.listen('deck-log', ({payload}) => {
   current.journal = [payload, ...current.journal].slice(0, 120);
   if (!logs.hidden) renderJournal();
 });
-events.listen('deck-system', ({payload: [index, connection, entry]}) => {
-  if (!current) return;
+function applySystemUpdate([index, connection, entry, generation]) {
+  if (!current || generation !== current.system_log_generation) return;
   current.connections[index] = connection;
   if (!current.system_log.some(prior => prior.account === entry.account && prior.kind === entry.kind
       && prior.timestamp === entry.timestamp)) {
@@ -500,6 +521,10 @@ events.listen('deck-system', ({payload: [index, connection, entry]}) => {
   }
   renderTrainer(index);
   if (!logs.hidden && !systemLog.hidden) renderSystemLog();
+}
+events.listen('deck-system', ({payload}) => {
+  if (pendingSystemUpdates) pendingSystemUpdates.push(payload);
+  else applySystemUpdate(payload);
 });
 events.listen('deck-tray', ({payload}) => {
   if (!current) return;
@@ -510,4 +535,4 @@ document.addEventListener('visibilitychange', () => {
   if (current && !logs.hidden && !document.hidden) renderJournal();
   syncSessionClock();
 });
-run('get_deck');
+run(() => invoke('get_deck'));
