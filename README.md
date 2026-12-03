@@ -54,6 +54,8 @@ Em **Logs → Sistema**, **Limpar logs** apaga o histórico de conexões de toda
 
 Em **Logs → Vendas**, o Deck consulta o histórico do Mercado da Comunidade das contas conectadas e guarda até 120 vendas por conta. Cada registro mostra o item ou Pokémon, o nível quando informado, o preço em Coins ou Gemas, o treinador e o horário local da venda. Use **Atualizar vendas** para consultar novamente a conta do filtro ou todas as contas abertas.
 
+Em **Logs → Compras**, o Deck sincroniza até 120 compras do Mercado da Comunidade por conta. Você pode filtrar por conta e consultar o histórico com **Atualizar compras**. Os cards de logs usam a mesma cor da conta na barra de navegação.
+
 ## Modo de descanso
 
 O painel abre sem carregar nenhuma página do jogo. Uma conta só cria seu WebView ao ser aberta. Ao trocar de conta, abrir **Configurações** ou **Logs** ou ir para a bandeja, o PokeIdleDECK oculta a página fora de foco e desativa a exibição da cena. As sessões abertas continuam conectadas, e os temporizadores de segundo plano ficam liberados nos perfis com DexHunt ou PokeSniper habilitado. **Encerrar sessão** fecha o WebView daquela conta, e a autenticação fica salva no perfil para a próxima abertura.

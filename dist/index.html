@@ -42,6 +42,7 @@
     <div class="log-switch" role="group" aria-label="Tipo de log">
       <button type="button" id="activity-tab" aria-controls="activity-log" aria-pressed="true">Atividade</button>
       <button type="button" id="sales-tab" aria-controls="sales-log" aria-pressed="false">Vendas</button>
+      <button type="button" id="purchases-tab" aria-controls="purchases-log" aria-pressed="false">Compras</button>
       <button type="button" id="system-tab" aria-controls="system-log" aria-pressed="false">Sistema</button>
     </div>
     <section id="activity-log" aria-label="Logs de atividade">
@@ -68,6 +69,18 @@
         </div>
       </div>
       <ol id="sales-history" class="log-list"></ol>
+    </section>
+    <section id="purchases-log" aria-labelledby="purchases-title" hidden>
+      <div class="page-heading">
+        <h3 id="purchases-title">Compras do Mercado da Comunidade</h3>
+        <div class="journal-controls">
+          <select id="purchases-filter" aria-label="Filtrar compras por conta">
+            <option value="">Todas as contas</option>
+          </select>
+          <button type="button" id="purchases-refresh">Atualizar compras</button>
+        </div>
+      </div>
+      <ol id="purchases-history" class="log-list"></ol>
     </section>
     <section id="system-log" aria-label="Logs de sistema" hidden>
       <div class="page-heading">

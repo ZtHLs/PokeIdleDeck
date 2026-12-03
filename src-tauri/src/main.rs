@@ -51,7 +51,8 @@ struct Deck {
     trainers: [Option<activity::Trainer>; COUNT],
     sessions: [activity::Session; COUNT],
     journal: VecDeque<activity::Entry>,
-    sales: [Vec<activity::SaleEntry>; COUNT],
+    sales: [Vec<activity::MarketEntry>; COUNT],
+    purchases: [Vec<activity::MarketEntry>; COUNT],
     connections: [system_log::Connection; COUNT],
     system_log: VecDeque<system_log::Entry>,
     system_log_generation: u64,
@@ -64,7 +65,8 @@ struct Snapshot {
     trainers: [Option<activity::Trainer>; COUNT],
     sessions: [activity::Session; COUNT],
     journal: VecDeque<activity::Entry>,
-    sales: [Vec<activity::SaleEntry>; COUNT],
+    sales: [Vec<activity::MarketEntry>; COUNT],
+    purchases: [Vec<activity::MarketEntry>; COUNT],
     connections: [system_log::Connection; COUNT],
     system_log: VecDeque<system_log::Entry>,
     system_log_generation: u64,
@@ -91,6 +93,7 @@ fn snapshot(app: &AppHandle, deck: &Deck) -> Snapshot {
         sessions: deck.sessions.clone(),
         journal: deck.journal.clone(),
         sales: deck.sales.clone(),
+        purchases: deck.purchases.clone(),
         connections: deck.connections.clone(),
         system_log: deck.system_log.clone(),
         system_log_generation: deck.system_log_generation,
@@ -229,7 +232,7 @@ fn get_deck(webview: Webview, app: AppHandle, state: State<Mutex<Deck>>) -> Resu
 }
 
 #[tauri::command]
-fn refresh_sales(webview: Webview, app: AppHandle, state: State<Mutex<Deck>>, index: Option<usize>) -> Result<bool, String> {
+fn refresh_market_history(webview: Webview, app: AppHandle, state: State<Mutex<Deck>>, index: Option<usize>, history: activity::MarketHistory) -> Result<bool, String> {
     require_dashboard(&webview)?;
     if let Some(index) = index { validate_index(index)?; }
     let connected = {
@@ -240,7 +243,7 @@ fn refresh_sales(webview: Webview, app: AppHandle, state: State<Mutex<Deck>>, in
     for (slot, online) in connected.into_iter().enumerate() {
         if !online || index.is_some_and(|index| slot != index) { continue; }
         if let Some(view) = app.get_webview(&account_view(slot)) {
-            view.eval("window.dispatchEvent(new Event('idledeck-refresh-sales'))").map_err(message)?;
+            view.eval(history.refresh_script()).map_err(message)?;
             requested = true;
         }
     }
@@ -461,11 +464,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     let resume = activity::load_resume(app_handle);
     let journal = activity::load_journal(app_handle);
-    let sales = activity::load_sales(app_handle);
+    let sales = activity::load_market_history(app_handle, activity::MarketHistory::Sales);
+    let purchases = activity::load_market_history(app_handle, activity::MarketHistory::Purchases);
     let system_log = system_log::load(app_handle);
     app.manage(activity::ResumeWriter::default());
     app.manage(system_log::Writer::default());
-    app.manage(Mutex::new(Deck { accounts, resume, journal, sales, system_log, economy: detect_economy(), ..Deck::default() }));
+    app.manage(Mutex::new(Deck { accounts, resume, journal, sales, purchases, system_log, economy: detect_economy(), ..Deck::default() }));
 
     let window = tauri::window::WindowBuilder::new(app, "deck")
         .title("PokeIdleDECK")
@@ -531,13 +535,14 @@ fn main() {
         .manage(presence::Presence::default())
         .manage(catalog::Catalog::default())
         .setup(setup)
-        .invoke_handler(tauri::generate_handler![presence::discord_activity, get_deck, refresh_sales, clear_journal, clear_system_log, save_account, select_account, close_account, account_tool, account_usage])
+        .invoke_handler(tauri::generate_handler![presence::discord_activity, get_deck, refresh_market_history, clear_journal, clear_system_log, save_account, select_account, close_account, account_tool, account_usage])
         .build(tauri::generate_context!());
     match result {
         Ok(app) => app.run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 activity::save_journal(app);
-                activity::save_sales(app);
+                activity::save_market_history(app, activity::MarketHistory::Sales);
+                activity::save_market_history(app, activity::MarketHistory::Purchases);
                 if let Ok(mut deck) = app.state::<Mutex<Deck>>().lock() {
                     for index in 0..COUNT {
                         if let Some(transition) = deck.connections[index].closed(system_log::Kind::AppClosed) {

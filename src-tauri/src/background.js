@@ -27,9 +27,9 @@
   const sightings = new Map();
   const fieldMobs = new Map();
   const pendingScores = new Map();
-  let salesSequence = 1_000_000_000 + Math.floor(Math.random() * 1_000_000);
-  let salesSync;
-  let salesQueued = false;
+  const marketRequests = new Map([['sales', 'market.historico'], ['purchases', 'market.historicoCompras']]);
+  const marketSync = new Map();
+  let marketSequence = 1_000_000_000 + Math.floor(Math.random() * 1_000_000);
   let hunts = new Map();
   let position = {};
   let trainer;
@@ -581,23 +581,26 @@
     if (toggle) ultraRequested = false;
   }
 
-  function requestSales(page = 0, received = 0) {
+  function requestMarketHistory(history, page = 0, received = 0, queued = false) {
     if (!trainer || gameSocket?.readyState !== WebSocket.OPEN) return;
-    if (page === 0 && salesSync && Date.now() < salesSync.deadline) {
-      salesQueued = true;
+    const previous = marketSync.get(history);
+    if (page === 0 && previous && Date.now() < previous.deadline) {
+      previous.queued = true;
       return;
     }
-    salesSync = {page, received, seq: ++salesSequence, deadline: Date.now() + 12_000};
+    const sync = {page, received, queued, seq: ++marketSequence, deadline: Date.now() + 12_000};
+    marketSync.set(history, sync);
     try {
-      gameSocket.send(JSON.stringify({t: 'market.historico', pagina: page, seq: salesSync.seq}));
+      gameSocket.send(JSON.stringify({t: marketRequests.get(history), pagina: page, seq: sync.seq}));
     } catch {
-      salesSync = undefined;
+      marketSync.delete(history);
     }
   }
 
-  function receiveSales(packet) {
-    if (packet.aba !== 'historico' || !Array.isArray(packet.linhas) || !trainer) return;
-    const sync = salesSync;
+  function receiveMarketHistory(packet) {
+    const history = packet.aba === 'historico' ? 'sales' : packet.aba === 'historicoCompras' ? 'purchases' : undefined;
+    if (!history || !Array.isArray(packet.linhas) || !trainer) return;
+    const sync = marketSync.get(history);
     const requested = sync && packet.seq === sync.seq && packet.pagina === sync.page;
     if (packet.seq >= 1_000_000_000 && !requested) return;
     const rows = packet.linhas.slice(0, 120).flatMap(line => {
@@ -613,22 +616,21 @@
       const id = line.id == null ? undefined : clean(String(line.id));
       return [{id, item, level, shiny: Boolean(pokemon && line.ficha?.shiny), price, currency, timestamp}];
     });
-    if (rows.length) report('sales', {trainer: trainer.name, rows});
+    if (rows.length) report('market_history', {history, trainer: trainer.name, rows});
     if (!requested) return;
     const received = sync.received + packet.linhas.length;
     if (packet.linhas.length && received < 120 && sync.page < 7
       && received < Number(packet.total)) {
-      requestSales(sync.page + 1, received);
+      requestMarketHistory(history, sync.page + 1, received, sync.queued);
     } else {
-      salesSync = undefined;
-      if (salesQueued) {
-        salesQueued = false;
-        requestSales();
-      }
+      marketSync.delete(history);
+      if (sync.queued) requestMarketHistory(history);
     }
   }
 
-  window.addEventListener('idledeck-refresh-sales', () => requestSales());
+  window.addEventListener('idledeck-refresh-market', ({detail}) => {
+    if (marketRequests.has(detail)) requestMarketHistory(detail);
+  });
 
   function receive(event) {
     const text = event.data;
@@ -637,9 +639,9 @@
     if (!kind) return;
     if (kind === 'batalha') {
       markCombat();
-      if (!/"(?:hunt|levelup|capturado|spawn|bola|morte|fugiu|marketVendido)"/.test(text)) return;
+      if (!/"(?:hunt|levelup|capturado|spawn|bola|morte|fugiu|marketVendido|marketComprado(?:Lote)?)"/.test(text)) return;
     }
-    if (kind === 'market' && !/"aba"\s*:\s*"historico"/.test(text)) return;
+    if (kind === 'market' && !/"aba"\s*:\s*"historico(?:Compras)?"/.test(text)) return;
     const needsEncounterDetails = encounter?.slot != null && (!encounter.pokemon || encounter.level == null);
     if (kind === 'campo' && !/"(?:mobs|fora|centro)"\s*:/.test(text)) return;
     if (kind === 'estado' && !/"(?:huntSlug|noCentro|casa|boss|safari|mistico|activeId|pkMud|pkFora|pokemons|gold|orbs|diamonds|nick|xp|xpProximo|balls|items)"\s*:/.test(text)
@@ -650,9 +652,10 @@
       const state = packet.estado;
       identify(state?.nick, state?.level);
       if (trainer) report('connected', {name: trainer.name});
-      salesSync = undefined;
-      salesQueued = false;
-      setTimeout(() => requestSales(), 0);
+      marketSync.clear();
+      setTimeout(() => {
+        for (const history of marketRequests.keys()) requestMarketHistory(history);
+      }, 0);
       publishBalances(state, true);
       updateUltraStats(state, true);
       activeId = undefined;
@@ -682,7 +685,7 @@
       report('catch', {running: document.documentElement.hasAttribute('data-idledeck-catching')});
       if (ultraRequested) setTimeout(activateUltra, 0);
     } else if (kind === 'market') {
-      receiveSales(packet);
+      receiveMarketHistory(packet);
     } else if (kind === 'estado') {
       identify(packet.estado?.nick ?? trainer?.name, packet.estado?.level ?? trainer?.level);
       publishBalances(packet.estado);
@@ -715,7 +718,9 @@
     } else {
       for (const item of packet.ev ?? []) {
         if (item.k === 'marketVendido') {
-          requestSales();
+          requestMarketHistory('sales');
+        } else if (item.k === 'marketComprado' || item.k === 'marketCompradoLote') {
+          requestMarketHistory('purchases');
         } else if (item.k === 'hunt') {
           const slug = item.slug ?? item.huntSlug;
           const byName = [...hunts].filter(([, hunt]) => hunt.nome === item.nome);
@@ -753,8 +758,7 @@
         socket.addEventListener('message', event => { if (gameSocket === socket) receive(event); });
         socket.addEventListener('close', () => {
           if (gameSocket !== socket || !trainer) return;
-          salesSync = undefined;
-          salesQueued = false;
+          marketSync.clear();
           trainer = encounter = undefined;
           wallet = matchupCatalog = matchupRequest = matchupSignature = activeId = undefined;
           team.clear();

@@ -15,9 +15,6 @@ const systemClear = get('system-clear');
 const logConfirm = get('log-confirm');
 const logConfirmMessage = get('log-confirm-message');
 const activityLog = get('activity-log');
-const salesLog = get('sales-log');
-const salesFilter = get('sales-filter');
-const salesRefresh = get('sales-refresh');
 const systemLog = get('system-log');
 const systemFilter = get('system-filter');
 const connectionStatus = get('connection-status');
@@ -336,15 +333,16 @@ function renderJournal() {
   journal.append(fragment);
 }
 
-function renderSales() {
-  if (document.hidden || salesLog.hidden) return;
-  renderAccountFilter(salesFilter, index => current.sales[index].length > 0);
-  const selected = salesFilter.value;
+function renderMarketHistory(history) {
+  if (document.hidden || logs.hidden || get(`${history}-log`).hidden) return;
+  const filter = get(`${history}-filter`);
+  renderAccountFilter(filter, index => current[history][index].length > 0);
+  const selected = filter.value;
   const matchesAccount = index => selected === '' || index === Number(selected);
-  salesRefresh.disabled = !current.trainers.some((trainer, index) => trainer && matchesAccount(index));
-  const sales = current.sales.flatMap((items, account) => matchesAccount(account)
+  get(`${history}-refresh`).disabled = !current.trainers.some((trainer, index) => trainer && matchesAccount(index));
+  const entries = current[history].flatMap((items, account) => matchesAccount(account)
     ? items.map(item => ({...item, account})) : []).sort((a, b) => b.timestamp - a.timestamp);
-  const rows = sales.map(item => {
+  const rows = entries.map(item => {
     const row = document.createElement('li');
     row.dataset.slot = item.account;
     const heading = document.createElement('div');
@@ -364,10 +362,11 @@ function renderSales() {
   });
   if (!rows.length) {
     const empty = document.createElement('li');
-    empty.textContent = 'Nenhuma venda sincronizada para a seleção.';
+    empty.textContent = history === 'purchases' ? 'Nenhuma compra sincronizada para a seleção.'
+      : 'Nenhuma venda sincronizada para a seleção.';
     rows.push(empty);
   }
-  get('sales-history').replaceChildren(...rows);
+  get(`${history}-history`).replaceChildren(...rows);
 }
 
 function render() {
@@ -432,13 +431,7 @@ function render() {
     tab.setAttribute('aria-current', selected === null && page === key ? 'page' : 'false');
     navigation.append(tab);
   }
-  if (!logs.hidden) {
-    if (!activityLog.hidden) {
-      renderExtensionStatus();
-      renderJournal();
-    } else if (!salesLog.hidden) renderSales();
-    else renderSystemLog();
-  }
+  if (!logs.hidden) logTabs.find(([, panel]) => !panel.hidden)?.[2]();
   syncSessionClock();
 }
 
@@ -496,7 +489,7 @@ actions.addEventListener('click', event => {
 journalFilter.addEventListener('change', () => { if (current) renderJournal(); });
 const logTabs = [
   [get('activity-tab'), activityLog, () => { renderExtensionStatus(); renderJournal(); }],
-  [get('sales-tab'), salesLog, renderSales],
+  ...['sales', 'purchases'].map(history => [get(`${history}-tab`), get(`${history}-log`), () => renderMarketHistory(history)]),
   [get('system-tab'), systemLog, renderSystemLog],
 ];
 for (const [tab, , redraw] of logTabs) {
@@ -510,16 +503,19 @@ for (const [tab, , redraw] of logTabs) {
     syncSessionClock();
   });
 }
-salesFilter.addEventListener('change', renderSales);
-salesRefresh.addEventListener('click', async () => {
-  const index = salesFilter.value === '' ? null : Number(salesFilter.value);
-  try {
-    const requested = await invoke('refresh_sales', {index});
-    notice(requested ? 'Consulta de vendas enviada.' : 'Abra uma conta conectada para consultar as vendas.', !requested);
-  } catch (error) {
-    notice(String(error), true);
-  }
-});
+for (const [history, label] of [['sales', 'vendas'], ['purchases', 'compras']]) {
+  const filter = get(`${history}-filter`);
+  filter.addEventListener('change', () => renderMarketHistory(history));
+  get(`${history}-refresh`).addEventListener('click', async () => {
+    const index = filter.value === '' ? null : Number(filter.value);
+    try {
+      const requested = await invoke('refresh_market_history', {index, history});
+      notice(requested ? `Consulta de ${label} enviada.` : `Abra uma conta conectada para consultar as ${label}.`, !requested);
+    } catch (error) {
+      notice(String(error), true);
+    }
+  });
+}
 systemFilter.addEventListener('change', renderSystemLog);
 function confirmClearLog(command, message) {
   if (busy) return;
@@ -553,7 +549,8 @@ events.listen('deck-trainer', ({payload: [index, trainer]}) => {
   if (!logs.hidden) {
     renderExtensionStatus();
     renderJournal();
-    renderSales();
+    renderMarketHistory('sales');
+    renderMarketHistory('purchases');
   }
 });
 events.listen('deck-session', ({payload: [index, session]}) => {
@@ -568,10 +565,10 @@ events.listen('deck-log', ({payload}) => {
   current.journal = [payload, ...current.journal].slice(0, 120);
   if (!logs.hidden) renderJournal();
 });
-events.listen('deck-sales', ({payload: [index, sales]}) => {
+events.listen('deck-market-history', ({payload: [history, index, entries]}) => {
   if (!current) return;
-  current.sales[index] = sales;
-  if (!logs.hidden) renderSales();
+  current[history][index] = entries;
+  renderMarketHistory(history);
 });
 function applySystemUpdate([index, connection, entry, generation]) {
   if (!current || generation !== current.system_log_generation) return;
@@ -595,7 +592,8 @@ events.listen('deck-tray', ({payload}) => {
 document.addEventListener('visibilitychange', () => {
   if (current && !logs.hidden && !document.hidden) {
     renderJournal();
-    renderSales();
+    renderMarketHistory('sales');
+    renderMarketHistory('purchases');
   }
   syncSessionClock();
 });

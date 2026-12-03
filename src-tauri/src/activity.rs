@@ -5,7 +5,7 @@ use webview2_com::{CoTaskMemPWSTR, WebMessageReceivedEventHandler};
 use windows_core::PWSTR;
 
 const LIMIT: usize = 120;
-const SALES_LIMIT: usize = 120;
+const MARKET_LIMIT: usize = 120;
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Trainer {
@@ -105,7 +105,7 @@ pub struct Entry {
 enum Currency { Coins, Gems }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-struct Sale {
+struct Transaction {
     id: Option<String>,
     item: String,
     level: Option<u32>,
@@ -116,34 +116,59 @@ struct Sale {
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-pub struct SaleEntry {
+pub struct MarketEntry {
     trainer: String,
     #[serde(flatten)]
-    sale: Sale,
+    transaction: Transaction,
 }
 
-pub fn load_sales(app: &AppHandle) -> [Vec<SaleEntry>; super::COUNT] {
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarketHistory { Sales, Purchases }
+
+impl MarketHistory {
+    fn filename(self) -> &'static str {
+        match self {
+            Self::Sales => "market-sales.json",
+            Self::Purchases => "market-purchases.json",
+        }
+    }
+
+    pub fn refresh_script(self) -> &'static str {
+        match self {
+            Self::Sales => "window.dispatchEvent(new CustomEvent('idledeck-refresh-market', {detail: 'sales'}))",
+            Self::Purchases => "window.dispatchEvent(new CustomEvent('idledeck-refresh-market', {detail: 'purchases'}))",
+        }
+    }
+}
+
+pub fn load_market_history(app: &AppHandle, history: MarketHistory) -> [Vec<MarketEntry>; super::COUNT] {
     let path = match super::data_root(app) {
-        Ok(root) => root.join("market-sales.json"),
+        Ok(root) => root.join(history.filename()),
         Err(_) => return Default::default(),
     };
     if !fs::metadata(&path).is_ok_and(|info| info.len() <= 1024 * 1024) { return Default::default(); }
-    let mut sales: [Vec<SaleEntry>; super::COUNT] = fs::read(path).ok()
+    let mut entries: [Vec<MarketEntry>; super::COUNT] = fs::read(path).ok()
         .and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default();
-    for account in &mut sales { account.truncate(SALES_LIMIT); }
-    sales
+    for account in &mut entries { account.truncate(MARKET_LIMIT); }
+    entries
 }
 
-pub fn save_sales(app: &AppHandle) {
+pub fn save_market_history(app: &AppHandle, history: MarketHistory) {
     let result = (|| -> Result<(), String> {
         let state = app.state::<Mutex<super::Deck>>();
         let deck = state.lock().map_err(super::message)?;
-        if deck.sales.iter().all(Vec::is_empty) { return Ok(()); }
+        let entries = match history {
+            MarketHistory::Sales => &deck.sales,
+            MarketHistory::Purchases => &deck.purchases,
+        };
+        if entries.iter().all(Vec::is_empty) { return Ok(()); }
         let root = super::data_root(app)?;
         fs::create_dir_all(&root).map_err(super::message)?;
-        let pending = root.join("market-sales.tmp");
-        fs::write(&pending, serde_json::to_vec(&deck.sales).map_err(super::message)?).map_err(super::message)?;
-        fs::rename(pending, root.join("market-sales.json")).map_err(super::message)
+        let path = root.join(history.filename());
+        let pending = path.with_extension("tmp");
+        fs::write(&pending, serde_json::to_vec(entries).map_err(super::message)?).map_err(super::message)?;
+        fs::rename(pending, path).map_err(super::message)
     })();
     if let Err(error) = result { eprintln!("PokeIdleDECK: {error}"); }
 }
@@ -193,7 +218,7 @@ enum Report {
     Catch { running: bool },
     Balances { balances: Balances },
     Rotom { running: bool },
-    Sales { trainer: String, rows: Vec<Sale> },
+    MarketHistory { history: MarketHistory, trainer: String, rows: Vec<Transaction> },
     Event {
         event: EventKind, trainer: Option<Trainer>, pokemon: Option<String>, level: Option<u32>,
         hunt: Option<String>, map: Option<String>, score: Option<f64>,
@@ -313,31 +338,35 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             drop(deck);
             notify(app, "deck-session", (account, session));
         }
-        Report::Sales { trainer, rows } => {
+        Report::MarketHistory { history, trainer, rows } => {
             if deck.trainers[account].as_ref().map(|player| player.name.as_str()) != Some(trainer.as_str()) { return; }
             let now = super::system_log::now();
-            let sales = &mut deck.sales[account];
+            let entries = match history {
+                MarketHistory::Sales => &mut deck.sales[account],
+                MarketHistory::Purchases => &mut deck.purchases[account],
+            };
             let mut changed = false;
-            for sale in rows.into_iter().take(SALES_LIMIT) {
-                if sale.price == 0 || sale.price > 9_007_199_254_740_991 || sale.timestamp == 0
-                    || sale.timestamp > now + 300_000 || sale.item.trim().is_empty() || sale.item.len() > 384 { continue; }
-                let existing = sales.iter().position(|entry| entry.trainer == trainer && match &sale.id {
-                    Some(id) => entry.sale.id.as_ref() == Some(id) && entry.sale.timestamp == sale.timestamp,
-                    None => entry.sale == sale,
+            for transaction in rows.into_iter().take(MARKET_LIMIT) {
+                if transaction.price == 0 || transaction.price > 9_007_199_254_740_991 || transaction.timestamp == 0
+                    || transaction.timestamp > now + 300_000 || transaction.item.trim().is_empty()
+                    || transaction.item.len() > 384 || transaction.id.as_ref().is_some_and(|id| id.len() > 128) { continue; }
+                let existing = entries.iter().position(|entry| entry.trainer == trainer && match &transaction.id {
+                    Some(id) => entry.transaction.id.as_ref() == Some(id) && entry.transaction.timestamp == transaction.timestamp,
+                    None => entry.transaction == transaction,
                 });
-                let entry = SaleEntry { trainer: trainer.clone(), sale };
+                let entry = MarketEntry { trainer: trainer.clone(), transaction };
                 if let Some(index) = existing {
-                    if sales[index] == entry { continue; }
-                    sales[index] = entry;
-                } else { sales.push(entry); }
+                    if entries[index] == entry { continue; }
+                    entries[index] = entry;
+                } else { entries.push(entry); }
                 changed = true;
             }
             if changed {
-                sales.sort_by_key(|entry| std::cmp::Reverse(entry.sale.timestamp));
-                sales.truncate(SALES_LIMIT);
-                let update = sales.clone();
+                entries.sort_by_key(|entry| std::cmp::Reverse(entry.transaction.timestamp));
+                entries.truncate(MARKET_LIMIT);
+                let update = entries.clone();
                 drop(deck);
-                notify(app, "deck-sales", (account, update));
+                notify(app, "deck-market-history", (history, account, update));
             }
         }
         Report::Event { event, trainer, pokemon, level, hunt, map, score, item, quantity, timestamp } => {
@@ -397,7 +426,7 @@ fn listen_source(app: &AppHandle, view: &Webview, account: usize, cockpit: Optio
                 return Ok(());
             }
             let Some(raw) = raw.strip_prefix("idledeck:") else { return Ok(()); };
-            if raw.len() <= 1024 || (raw.len() <= 65_536 && raw.starts_with("{\"kind\":\"sales\",")) {
+            if raw.len() <= 1024 || (raw.len() <= 65_536 && raw.starts_with("{\"kind\":\"market_history\",")) {
                 if let Ok(update) = serde_json::from_str(raw) {
                     if matches!(update, Report::Rotom { .. }) == cockpit.is_some() { report(&app, account, update); }
                 }

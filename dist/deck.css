@@ -93,7 +93,7 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .log-switch { display: flex; gap: 7px; margin-bottom: 15px; }
 .log-switch button[aria-pressed="true"] { background: #30486a; border-color: #6caff0; }
 #journal, .log-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
-#journal li, .log-list li { min-width: 0; padding: 9px 12px; border: 1px solid var(--border); border-left: 4px solid var(--accent,#566e96); border-radius: 8px; background: #192438; overflow-wrap: anywhere; }
+#journal li, .log-list li { min-width: 0; padding: 9px 12px; border: 1px solid var(--border); border-left: 4px solid var(--accent,#566e96); border-radius: 8px; background: var(--tint,#192438); overflow-wrap: anywhere; }
 #connection-status { margin-bottom: 14px; font-size: 13px; font-variant-numeric: tabular-nums; }
 .log-list [data-offline="true"] { color: #ffc0a9; }
 .log-list small { display: block; color: var(--muted); }
