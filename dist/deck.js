@@ -360,9 +360,10 @@ function renderJournal() {
     const marker = document.createElement('strong');
     marker.textContent = {
       shiny_seen: 'Shiny avistado', shiny_captured: 'Shiny capturado',
-      capture: 'Captura', outland_drop: 'Drop raro da Outland',
+      capture: 'Captura normal', outland_drop: 'Drop raro da Outland',
     }[item.event];
     marker.dataset.captured = ['shiny_captured', 'capture'].includes(item.event);
+    marker.dataset.shiny = ['shiny_seen', 'shiny_captured'].includes(item.event);
     const pokemon = [item.item ? item.item + (item.quantity > 1 ? ' ×' + item.quantity : '') : '',
       item.pokemon, item.level == null ? '' : 'NV ' + item.level.toLocaleString('pt-BR'),
       item.score == null ? '' : 'Nota ' + rating.format(item.score)].filter(Boolean).join(' · ');
@@ -373,6 +374,19 @@ function renderJournal() {
     const heading = document.createElement('div');
     heading.className = 'journal-entry';
     const encounter = document.createElement('span');
+    encounter.className = 'journal-encounter';
+    if (typeof item.visual === 'string') {
+      const source = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(item.visual) ? item.visual
+        : /^\/(?:assets|img)\//.test(item.visual) ? 'https://pokeidle.io' + item.visual : undefined;
+      if (source) {
+        const image = document.createElement('img');
+        image.alt = '';
+        image.loading = 'lazy';
+        image.addEventListener('error', () => image.remove(), {once: true});
+        image.src = source;
+        encounter.append(image);
+      }
+    }
     encounter.append(marker, document.createTextNode(pokemon));
     const recordedAt = document.createElement('time');
     const when = new Date(item.timestamp);
@@ -661,4 +675,20 @@ document.addEventListener('visibilitychange', () => {
   }
   syncSessionClock();
 });
-run(() => invoke('get_deck'));
+async function startDeck() {
+  const startup = get('deck-startup');
+  const startupMessage = get('deck-startup-message');
+  const retry = get('deck-startup-retry');
+  retry.hidden = true;
+  startupMessage.textContent = 'Inicializando o Deck…';
+  if (await run(() => invoke('get_deck'))) {
+    startup.hidden = true;
+    document.body.classList.remove('deck-starting');
+  } else {
+    startupMessage.textContent = 'Não foi possível abrir o painel. ' + status.textContent;
+    retry.hidden = false;
+  }
+}
+
+get('deck-startup-retry').addEventListener('click', startDeck);
+void startDeck();

@@ -96,6 +96,8 @@ pub struct Entry {
     map: Option<String>,
     score: Option<f64>,
     item: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    visual: Option<String>,
     quantity: Option<u32>,
     timestamp: u64,
 }
@@ -212,7 +214,7 @@ pub fn save_market_history(app: &AppHandle, history: MarketHistory) {
 pub fn load_journal(app: &AppHandle) -> VecDeque<Entry> {
     let Ok(root) = super::data_root(app) else { return VecDeque::new(); };
     let path = root.join("journal.json");
-    if !fs::metadata(&path).is_ok_and(|info| info.len() <= 1024 * 1024) {
+    if !fs::metadata(&path).is_ok_and(|info| info.len() <= 4 * 1024 * 1024) {
         return VecDeque::new();
     }
     let mut journal: VecDeque<Entry> = fs::read(path).ok()
@@ -257,7 +259,7 @@ enum Report {
     Sale { item: Option<String>, price: Option<u64>, currency: Currency },
     MarketHistory { history: MarketHistory, trainer: String, rows: Vec<Transaction> },
     Event {
-        event: EventKind, trainer: Option<Trainer>, pokemon: Option<String>, level: Option<u32>,
+        event: EventKind, trainer: Option<Trainer>, pokemon: Option<String>, level: Option<u32>, visual: Option<String>,
         hunt: Option<String>, map: Option<String>, score: Option<f64>,
         item: Option<String>, quantity: Option<u32>, timestamp: Option<u64>,
     },
@@ -269,6 +271,18 @@ fn notify<T: Serialize + Clone>(app: &AppHandle, name: &str, payload: T) {
 
 fn short(text: Option<String>) -> Option<String> {
     text.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty() && value.len() <= 128)
+}
+
+fn journal_visual(value: String) -> Option<String> {
+    let valid = if let Some(encoded) = value.strip_prefix("data:image/png;base64,") {
+        !encoded.is_empty() && encoded.len() <= 24_576
+            && encoded.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
+    } else {
+        value.len() <= 256 && (value.starts_with("/assets/") || value.starts_with("/img/"))
+            && value.split('/').all(|part| part != "." && part != "..")
+            && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'-' | b'_' | b'%'))
+    };
+    valid.then_some(value)
 }
 
 pub(super) fn mark_disconnected(
@@ -435,7 +449,7 @@ fn report(app: &AppHandle, account: usize, report: Report) {
                 notify(app, "deck-market-history", (history, account, update));
             }
         }
-        Report::Event { event, trainer, pokemon, level, hunt, map, score, item, quantity, timestamp } => {
+        Report::Event { event, trainer, pokemon, level, hunt, map, score, item, visual, quantity, timestamp } => {
             if event.excluded_from_journal(map.as_deref().or(deck.sessions[account].map.as_deref())) { return; }
             let pokemon = short(pokemon);
             let item = short(item);
@@ -453,7 +467,7 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             let timestamp = timestamp.filter(|time| (now.saturating_sub(60_000)..=now).contains(time)).unwrap_or(now);
             let entry = Entry {
                 account, trainer, event, pokemon, level, hunt: short(hunt),
-                map: short(map), score, item, quantity, timestamp,
+                map: short(map), score, item, visual: visual.and_then(journal_visual), quantity, timestamp,
             };
             if deck.journal.len() >= LIMIT { deck.journal.pop_back(); }
             deck.journal.push_front(entry.clone());
@@ -502,14 +516,15 @@ fn listen_source(app: &AppHandle, view: &Webview, account: usize, cockpit: Optio
                 return Ok(());
             }
             if raw.starts_with("{\"kind\":\"market_quotes\",") {
-                if cockpit.is_none() && raw.len() <= 131_072 {
+                if cockpit.is_none() && raw.len() <= 1_048_576 {
                     if let Ok(reply) = serde_json::from_str::<serde_json::Value>(raw) {
                         notify(&app, "deck-market-quotes", (account, reply));
                     }
                 }
                 return Ok(());
             }
-            if raw.len() <= 1024 || (raw.len() <= 65_536 && raw.starts_with("{\"kind\":\"market_history\",")) {
+            if raw.len() <= 1024 || (raw.len() <= 65_536 && raw.starts_with("{\"kind\":\"market_history\","))
+                || (raw.len() <= 28_672 && raw.starts_with("{\"kind\":\"event\",")) {
                 if let Ok(update) = serde_json::from_str(raw) {
                     if matches!(update, Report::Rotom { .. }) == cockpit.is_some() { report(&app, account, update); }
                 }

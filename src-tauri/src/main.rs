@@ -270,7 +270,7 @@ fn get_deck(webview: Webview, app: AppHandle, state: State<Mutex<Deck>>) -> Resu
 }
 
 #[tauri::command]
-fn request_market_quotes(webview: Webview, app: AppHandle, index: usize, request_id: u32, cancel: bool) -> Result<(), String> {
+async fn request_market_quotes(webview: Webview, app: AppHandle, index: usize, request_id: u32, cancel: bool) -> Result<(), String> {
     require_dashboard(&webview)?;
     validate_index(index)?;
     let view = app.get_webview(&account_view(index)).ok_or("Abra a conta selecionada no Deck.")?;
@@ -296,16 +296,20 @@ fn request_market_quotes(webview: Webview, app: AppHandle, index: usize, request
 }
 
 #[tauri::command]
-fn request_pokemon_market(webview: Webview, app: AppHandle, index: usize, request_id: u32, pokemon_id: Option<u32>, cancel: bool) -> Result<(), String> {
+async fn request_pokemon_market(webview: Webview, app: AppHandle, index: usize, request_id: u32, pokemon_id: Option<u32>, cancel: bool, portrait_ids: Option<Vec<u32>>) -> Result<(), String> {
     require_dashboard(&webview)?;
     validate_index(index)?;
+    if portrait_ids.as_ref().is_some_and(|ids| ids.len() > 8) {
+        return Err("Selecione até oito sprites por consulta.".into());
+    }
     let view = app.get_webview(&account_view(index)).ok_or("Abra a conta selecionada no Deck.")?;
     let url = view.url().map_err(message)?;
     if url.scheme() != "https" || url.host_str() != Some("pokeidle.io") || !matches!(url.path(), "/app" | "/app/") {
         return Err("Abra o PokéIdle na conta selecionada.".into());
     }
     let pokemon_id = serde_json::json!(pokemon_id);
-    let script = format!("window.idleDeckPokemonMarket?.({request_id}, {pokemon_id}, {cancel}) ?? false");
+    let portrait_ids = serde_json::json!(portrait_ids);
+    let script = format!("window.idleDeckPokemonMarket?.({request_id}, {pokemon_id}, {cancel}, {portrait_ids}) ?? false");
     if cancel { return view.eval(script).map_err(message); }
     view.eval_with_callback(script, move |value| {
         if value != "true" {
@@ -549,8 +553,14 @@ struct UsageReport {
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let app_handle = app.handle();
+    let window = tauri::window::WindowBuilder::new(app, "deck")
+        .title("Iniciando PokeIdleDECK…")
+        .background_color(DECK_BACKGROUND)
+        .inner_size(1050.0, 740.0)
+        .min_inner_size(520.0, 400.0)
+        .center()
+        .build()?;
     let root = data_root(app_handle)?;
-    let _ = extensions::apply_rotom_update(&root);
     let mut accounts: [Account; COUNT] = fs::read(root.join("accounts.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -567,21 +577,6 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(activity::ResumeWriter::default());
     app.manage(system_log::Writer::default());
     app.manage(Mutex::new(Deck { accounts, resume, journal, sales, purchases, system_log, economy: detect_economy(), ..Deck::default() }));
-
-    let window = tauri::window::WindowBuilder::new(app, "deck")
-        .title("PokeIdleDECK")
-        .background_color(DECK_BACKGROUND)
-        .inner_size(1050.0, 740.0)
-        .min_inner_size(520.0, 400.0)
-        .center()
-        .build()?;
-    let size = window.inner_size()?.to_logical::<f64>(window.scale_factor()?);
-    window.add_child(
-        WebviewBuilder::new("dashboard", WebviewUrl::App("index.html".into()))
-            .background_color(DECK_BACKGROUND)
-            .additional_browser_args("--mute-audio --disable-audio-output"),
-        LogicalPosition::new(0.0, 0.0), size,
-    )?;
 
     let open = MenuItem::with_id(app, "open", "Abrir PokeIdleDECK", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Sair", true, None::<&str>)?;
@@ -607,7 +602,6 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         });
     if let Some(icon) = app.default_window_icon() { tray = tray.icon(icon.clone()); }
     tray.build(app)?;
-    extensions::check_rotom_once(root);
 
     let handle = app_handle.clone();
     window.on_window_event(move |event| match event {
@@ -629,6 +623,20 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn open_dashboard(app: &AppHandle) -> Result<(), String> {
+    let window = app.get_window("deck").ok_or("Janela do PokeIdleDECK indisponível.")?;
+    let size = window.inner_size().map_err(message)?.to_logical::<f64>(window.scale_factor().map_err(message)?);
+    window.add_child(
+        WebviewBuilder::new("dashboard", WebviewUrl::App("index.html".into()))
+            .background_color(DECK_BACKGROUND)
+            .additional_browser_args("--mute-audio --disable-audio-output"),
+        LogicalPosition::new(0.0, 0.0), size,
+    ).map_err(message)?;
+    window.set_title("PokeIdleDECK").map_err(message)?;
+    if let Ok(root) = data_root(app) { extensions::check_rotom_once(root); }
+    Ok(())
+}
+
 fn main() {
     let result = tauri::Builder::default()
         .manage(presence::Presence::default())
@@ -638,6 +646,14 @@ fn main() {
         .build(tauri::generate_context!());
     match result {
         Ok(app) => app.run(|app, event| {
+            if matches!(event, tauri::RunEvent::Ready) {
+                if let Err(error) = open_dashboard(app) {
+                    eprintln!("PokeIdleDECK: {error}");
+                    if let Some(window) = app.get_window("deck") {
+                        let _ = window.set_title("Falha ao iniciar PokeIdleDECK");
+                    }
+                }
+            }
             if matches!(event, tauri::RunEvent::Exit) {
                 activity::save_journal(app);
                 activity::save_market_history(app, activity::MarketHistory::Sales);

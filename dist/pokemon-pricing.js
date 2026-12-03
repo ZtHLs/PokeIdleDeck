@@ -7,17 +7,21 @@ const findText = text => String(text ?? '').normalize('NFD').replace(/\p{Diacrit
 
 function attributeDelta(owned, sale) {
   const difference = field => Number.isFinite(owned[field]) && Number.isFinite(sale[field]) ? owned[field] - sale[field] : 0;
-  const hasScores = Number.isFinite(owned.score) && Number.isFinite(sale.score);
-  const birth = hasScores ? 0.24 * difference('score')
-    : 0.42 * difference('quality') + 0.005 * difference('iv');
-  const level = owned.level && sale.level ? Math.log((owned.level + 100) / (sale.level + 100)) : 0;
+  const hasPotential = Number.isFinite(owned.potential) && Number.isFinite(sale.potential);
+  const hasQuality = Number.isFinite(owned.quality) && Number.isFinite(sale.quality);
+  const hasIV = Number.isFinite(owned.iv) && Number.isFinite(sale.iv);
+  const potential = hasPotential ? 0.12 * difference('potential')
+    : !hasQuality && !hasIV ? 0.24 * difference('score') : 0;
+  const quality = 0.42 * difference('quality');
+  const iv = 0.005 * difference('iv');
+  const level = owned.level && sale.level ? Math.log((owned.level + 25) / (sale.level + 25)) : 0;
   const power = difference('power');
   const refinement = difference('refinement');
   const aoe = Number(Boolean(owned.aoe)) - Number(Boolean(sale.aoe));
   const zMove = Number(Boolean(owned.zMove)) - Number(Boolean(sale.zMove));
   return {
-    shift: Math.max(-Math.log(3), Math.min(Math.log(3), birth + 0.32 * level + 0.28 * power + 0.04 * refinement + 0.20 * aoe + 0.12 * zMove)),
-    distance: Math.abs(birth) + 0.45 * Math.abs(level) + 0.6 * Math.abs(power) + 0.04 * Math.abs(refinement)
+    shift: Math.max(-Math.log(3), Math.min(Math.log(3), potential + quality + iv + 0.32 * level + 0.28 * power + 0.04 * refinement + 0.20 * aoe + 0.12 * zMove)),
+    distance: Math.abs(potential) + Math.abs(quality) + Math.abs(iv) + 0.45 * Math.abs(level) + 0.6 * Math.abs(power) + 0.04 * Math.abs(refinement)
       + 0.35 * Math.abs(aoe) + 0.25 * Math.abs(zMove),
   };
 }
@@ -34,7 +38,7 @@ function weightedQuantile(rows, weight, fraction) {
 export function estimatePokemonPrice(owned, sales, currency, now = Date.now()) {
   const rows = sales.filter(sale => sale.currency === currency && Number.isSafeInteger(sale.price)
     && sale.price > 0 && sale.time <= now && sale.time >= now - 30 * day
-    && sale.level && [sale.score, sale.power, sale.quality, sale.iv].some(Number.isFinite))
+    && sale.level && [sale.score, sale.potential, sale.power, sale.quality, sale.iv].some(Number.isFinite))
     .map(sale => {
       const {shift, distance} = attributeDelta(owned, sale);
       return {
@@ -69,8 +73,14 @@ function format(value) {
 
 export function createPokemonPricing(get, invoke, events) {
   const search = get('pokemon-market-search');
-  const picker = get('pokemon-market-picker');
-  const button = get('pokemon-market-price');
+  const location = get('pokemon-market-location');
+  const sort = get('pokemon-market-sort');
+  const minScore = get('pokemon-market-min-score');
+  const minLevel = get('pokemon-market-min-level');
+  const filters = [search, location, sort, minScore, minLevel];
+  const list = get('pokemon-market-list');
+  const count = get('pokemon-market-count');
+  const more = get('pokemon-market-more');
   const status = get('pokemon-market-status');
   const result = get('pokemon-market-result');
   const prices = get('pokemon-market-prices');
@@ -84,11 +94,17 @@ export function createPokemonPricing(get, invoke, events) {
   let estimates;
   let incomplete;
   let listening;
+  let selectionId;
+  let selected;
+  const pageSize = 32;
+  let limit = pageSize;
+  const portraits = new Map();
+  const portraitRequests = new Map();
+  let images = new Map();
 
   function finish() {
     clearTimeout(request?.timeout);
     request = undefined;
-    button.disabled = !picker.value;
   }
 
   function clearRequest() {
@@ -98,38 +114,87 @@ export function createPokemonPricing(get, invoke, events) {
     finish();
   }
 
-  function renderPicker() {
-    const previous = picker.value;
-    const query = findText(search.value.trim());
-    const options = [new Option('Escolher Pokémon', '')];
-    let matching = 0;
-    for (const location of ['Equipe', 'Coleção']) {
-      const group = document.createElement('optgroup');
-      group.label = location;
-      for (const entry of pokemon) {
-        if (entry.location !== location || !findText(entry.name + ' ' + (entry.nickname ?? '') + ' #' + entry.id).includes(query)) continue;
-        matching++;
-        if (matching > 60 && String(entry.id) !== previous) continue;
-        const label = [entry.name + (entry.shiny ? ' ✨' : ''), 'Nv. ' + format(entry.level), 'Nota ' + format(entry.score), entry.nickname,
-          Number.isFinite(entry.power) ? 'P' + entry.power : '', '#' + entry.id].filter(Boolean).join(' · ');
-        group.append(new Option(label, String(entry.id)));
+  function spriteUrl(portrait) {
+    if (typeof portrait === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(portrait)) return portrait;
+  }
+
+  function requestPortraits() {
+    if (index == null || portraitRequests.size) return;
+    const ids = [...images.keys()].filter(id => !portraits.has(id)).slice(0, 8);
+    if (!ids.length) return;
+    const requestId = ++sequence;
+    const complete = (replies = []) => {
+      const pending = portraitRequests.get(requestId);
+      if (!pending) return;
+      clearTimeout(pending.timeout);
+      portraitRequests.delete(requestId);
+      const received = new Map(replies.map(({id, portrait}) => [id, spriteUrl(portrait)]));
+      for (const id of ids) {
+        const source = received.get(id);
+        portraits.set(id, source);
+        if (source && images.has(id)) images.get(id).src = source;
       }
-      if (group.children.length) options.push(group);
+      requestPortraits();
+    };
+    portraitRequests.set(requestId, {complete, timeout: setTimeout(complete, 6500)});
+    invoke('request_pokemon_market', {index, requestId, pokemonId: null, cancel: false, portraitIds: ids})
+      .catch(() => complete());
+  }
+
+  function renderList() {
+    const terms = findText(search.value.trim()).split(/\s+/).filter(Boolean);
+    const minimumScore = minScore.valueAsNumber;
+    const minimumLevel = minLevel.valueAsNumber;
+    const matches = pokemon.filter(entry => {
+      const origin = entry.location === 'Em campo' ? 'Equipe' : entry.location;
+      return (location.value === 'all' || origin === location.value)
+        && (!Number.isFinite(minimumScore) || entry.score >= minimumScore)
+        && (!Number.isFinite(minimumLevel) || entry.level >= minimumLevel)
+        && terms.every(term => term.startsWith('#') ? '#' + entry.id === term
+          : entry.search.includes(term) || String(entry.id).includes(term));
+    });
+    matches.sort((a, b) => {
+      const name = a.name.localeCompare(b.name, 'pt-BR');
+      const score = (b.score ?? -1) - (a.score ?? -1);
+      const level = (b.level ?? 0) - (a.level ?? 0);
+      if (sort.value === 'name') return name || score || level;
+      if (sort.value === 'level') return level || score || name;
+      return score || level || name;
+    });
+    const fragment = document.createDocumentFragment();
+    images = new Map();
+    for (const entry of matches.slice(0, limit)) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'pokemon-market-card pokemon-market-entry';
+      card.setAttribute('aria-pressed', String(entry.id === selected));
+      const image = document.createElement('img');
+      image.alt = '';
+      image.width = image.height = 48;
+      image.src = portraits.get(entry.id) ?? 'pokebola.png';
+      images.set(entry.id, image);
+      card.append(image);
+      const details = text(card, 'span', '');
+      text(details, 'strong', entry.name + (entry.shiny ? ' ✨' : ''));
+      if (entry.nickname) text(details, 'span', entry.nickname);
+      text(details, 'span', 'Nv. ' + format(entry.level) + ' · Nota ' + format(entry.score));
+      const label = text(details, 'span', entry.location + ' · #' + entry.id);
+      if (entry.location === 'Em campo') label.className = 'pokemon-market-field';
+      card.addEventListener('click', () => {
+        list.querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
+        card.setAttribute('aria-pressed', 'true');
+        selected = entry.id;
+        void queryPrice(entry.id);
+      });
+      fragment.append(card);
     }
-    picker.replaceChildren(...options);
-    picker.value = previous;
-    if (picker.selectedIndex < 0) picker.value = '';
-    picker.disabled = options.length === 1;
-    button.disabled = picker.disabled || !picker.value || Boolean(request);
-    if (picker.value !== previous) {
-      clearRequest();
-      result.hidden = true;
-    }
-    status.textContent = pokemon.length
-      ? (picker.disabled ? 'Nenhum Pokémon corresponde à busca.' : matching > 60
-        ? number.format(matching) + ' Pokémon encontrados. Use a busca para refinar a lista.'
-        : 'Escolha um Pokémon da Equipe ou Coleção.')
-      : 'Esta conta está sem Pokémon na Equipe ou Coleção.';
+    list.replaceChildren(fragment);
+    list.hidden = !matches.length;
+    more.hidden = matches.length <= limit;
+    count.textContent = pokemon.length ? matches.length
+      ? number.format(matches.length) + (matches.length === 1 ? ' Pokémon encontrado' : ' Pokémon encontrados')
+      : 'Nenhum Pokémon corresponde aos filtros.' : 'Esta conta está sem Pokémon na Equipe ou Coleção.';
+    requestPortraits();
   }
 
   function renderSales() {
@@ -139,14 +204,14 @@ export function createPokemonPricing(get, invoke, events) {
     for (const sale of visible) {
       const row = document.createElement('tr');
       for (const value of [date.format(sale.time), format(sale.level), sale.power == null ? '—' : 'P' + sale.power,
-        format(sale.score), format(sale.quality), format(sale.iv), format(sale.price), format(sale.adjusted)]) {
+        format(sale.score), format(sale.potential), format(sale.quality), format(sale.iv), format(sale.price), format(sale.adjusted)]) {
         row.insertCell().textContent = value;
       }
       fragment.append(row);
     }
     rows.replaceChildren(fragment);
     get('pokemon-market-comparison-note').textContent = visible.length
-      ? 'O preço ajustado considera as diferenças de atributos em relação ao seu Pokémon.'
+      ? 'O ajuste compara nível, IVs, potencial, qualidade e outros atributos disponíveis.'
       : 'Sem vendas comparáveis nesta moeda.';
   }
 
@@ -155,17 +220,17 @@ export function createPokemonPricing(get, invoke, events) {
     const source = pokemon.find(entry => entry.id === profile.id);
     const name = profile.name + (profile.shiny ? ' ✨' : '');
     get('pokemon-market-name').textContent = profile.nickname ? profile.nickname + ' · ' + name : name;
-    get('pokemon-market-meta').textContent = [source?.location, '#' + profile.id, 'Nv. ' + format(profile.level),
+    get('pokemon-market-meta').textContent = [profile.location ?? source?.location, '#' + profile.id, 'Nv. ' + format(profile.level),
       profile.power == null ? '' : 'P' + profile.power,
       profile.score == null ? '' : 'Nota ' + format(profile.score),
+      profile.potential == null ? '' : 'Potencial ' + format(profile.potential),
       profile.quality == null ? '' : 'Qual. ' + format(profile.quality),
       profile.iv == null ? '' : 'IV ' + format(profile.iv),
       profile.aoe ? 'AoE' : '', profile.zMove ? 'Z-Move' : '',
       profile.refinement > 0 ? 'Refino +' + profile.refinement : '',
     ].filter(Boolean).join(' · ');
     const image = get('pokemon-market-image');
-    image.src = typeof reply.portrait === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(reply.portrait)
-      ? reply.portrait : 'pokebola.png';
+    image.src = spriteUrl(reply.portrait) ?? portraits.get(profile.id) ?? 'pokebola.png';
     result.hidden = false;
     prices.replaceChildren();
     estimates = {};
@@ -208,34 +273,47 @@ export function createPokemonPricing(get, invoke, events) {
     currency.value = estimates.orb.count ? 'orb' : 'gold';
     renderSales();
     status.textContent = 'Vendas concluídas no PokéIdle nos últimos 30 dias.';
+    result.scrollIntoView({block: 'nearest'});
   }
 
-  async function query(pokemonId) {
+  async function queryPrice(pokemonId = null) {
     clearRequest();
     result.hidden = true;
     if (index == null) return;
     status.textContent = pokemonId ? 'Consultando vendas em Gemas e Coins…' : 'Carregando a Equipe e a Coleção…';
-    button.disabled = true;
     const task = {index, id: ++sequence};
     request = task;
+    task.timeout = setTimeout(() => {
+      clearRequest();
+      status.textContent = 'O Mercado demorou para responder. Tente novamente.';
+    }, pokemonId == null ? 7000 : 14_000);
     try {
       listening ??= events.listen('deck-pokemon-market', ({payload: [account, reply]}) => {
-        if (!request || account !== request.index || reply?.requestId !== request.id) return;
+        if (account !== index || !reply) return;
+        const portraitRequest = portraitRequests.get(reply.requestId);
+        if (portraitRequest) return portraitRequest.complete(reply.portraits);
+        if (reply.requestId === selectionId && Array.isArray(reply.scores)) {
+          const scores = new Map(reply.scores.map(({id, score}) => [id, score]));
+          for (const entry of pokemon) if (scores.has(entry.id)) entry.score = scores.get(entry.id);
+          renderList();
+          return;
+        }
+        if (!request || reply.requestId !== request.id) return;
         finish();
         if (reply.error) status.textContent = reply.error;
         else if (Array.isArray(reply.pokemon)) {
-          pokemon = reply.pokemon.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR') || b.level - a.level);
-          renderPicker();
+          selectionId = reply.requestId;
+          pokemon = reply.pokemon.filter(entry => typeof entry?.name === 'string' && Number.isSafeInteger(entry.id))
+            .map(entry => ({...entry, search: findText(entry.name + ' ' + (entry.nickname ?? ''))}));
+          filters.forEach(filter => { filter.disabled = false; });
+          status.textContent = pokemon.length ? 'Selecione um Pokémon para precificar.' : '';
+          renderList();
         } else if (reply.profile && Array.isArray(reply.sales)) renderQuote(reply);
         else status.textContent = 'O Mercado do PokéIdle retornou uma resposta inválida.';
       }).then(() => true, () => false);
       const ready = await listening;
       if (request !== task) return;
       if (!ready) throw new Error('Não foi possível receber as vendas. Reabra o Deck.');
-      task.timeout = setTimeout(() => {
-        clearRequest();
-        status.textContent = 'O Mercado demorou para responder. Tente novamente.';
-      }, 14_000);
       task.sent = true;
       await invoke('request_pokemon_market', {index, requestId: task.id, pokemonId, cancel: false});
     } catch (error) {
@@ -245,13 +323,14 @@ export function createPokemonPricing(get, invoke, events) {
     }
   }
 
-  search.addEventListener('input', renderPicker);
-  picker.addEventListener('change', () => {
-    clearRequest();
-    result.hidden = true;
-    status.textContent = picker.value ? 'Consulte as vendas para estimar o preço.' : 'Escolha um Pokémon da Equipe ou Coleção.';
+  filters.forEach(filter => filter.addEventListener('input', () => {
+    limit = pageSize;
+    renderList();
+  }));
+  more.addEventListener('click', () => {
+    limit += pageSize;
+    renderList();
   });
-  button.addEventListener('click', () => { if (picker.value) void query(Number(picker.value)); });
   currency.addEventListener('change', renderSales);
 
   function reset() {
@@ -259,11 +338,18 @@ export function createPokemonPricing(get, invoke, events) {
     index = undefined;
     pokemon = [];
     estimates = undefined;
-    picker.replaceChildren(new Option('Escolher Pokémon', ''));
-    picker.value = '';
-    picker.disabled = button.disabled = true;
+    selectionId = selected = undefined;
+    limit = pageSize;
+    filters.forEach(filter => { filter.disabled = true; });
+    for (const {timeout} of portraitRequests.values()) clearTimeout(timeout);
+    portraitRequests.clear();
+    portraits.clear();
+    images.clear();
     search.value = '';
+    count.textContent = '';
     result.hidden = true;
+    list.hidden = more.hidden = true;
+    list.replaceChildren();
     rows.replaceChildren();
     prices.replaceChildren();
     get('pokemon-market-image').src = 'pokebola.png';
@@ -275,7 +361,7 @@ export function createPokemonPricing(get, invoke, events) {
     load(nextIndex) {
       reset();
       index = nextIndex;
-      if (index != null) void query(null);
+      if (index != null) void queryPrice();
     },
   };
 }

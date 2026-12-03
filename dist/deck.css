@@ -11,6 +11,10 @@
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; }
+.deck-starting > header { visibility: hidden; }
+#deck-startup { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; padding: 16px; text-align: center; color: var(--muted); background: #101420; }
+#deck-startup-message { margin: 0; }
+#deck-startup-retry { margin-top: 10px; }
 header { padding: 10px 22px 4px; border-bottom: 1px solid #34405a; background: #172031; }
 .brand { display: flex; align-items: center; gap: 11px; }
 h1 { display: flex; align-items: center; margin: 0; font-size: 27px; font-weight: 790; letter-spacing: -.035em; }
@@ -64,6 +68,8 @@ h2 { margin: 0; font-size: 23px; letter-spacing: -.025em; }
   border-radius: 7px;
 }
 #market-status { color: var(--muted); margin: 7px 0; font-size: 12px; }
+.market-modes { display: flex; gap: 4px; }
+.market-modes button[aria-pressed="true"] { background: #243451; border-color: #6b83a8; }
 .market-table { border: 1px solid var(--border); border-radius: 8px; overflow: auto; max-height: calc(100dvh - 168px); }
 .market-table table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
 .market-table th, .market-table td { padding: 5px 7px; border-bottom: 1px solid #28354c; text-align: right; white-space: nowrap; }
@@ -80,10 +86,19 @@ h2 { margin: 0; font-size: 23px; letter-spacing: -.025em; }
 
 .market-item-label { display: flex; align-items: center; gap: 6px; }
 .market-item-label img { width: 22px; height: 22px; flex: none; object-fit: contain; image-rendering: pixelated; }
+.market-item-note { color: var(--muted); }
 .market-pokemon-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-.market-pokemon-picker input, .market-pokemon-picker select { min-width: 0; max-width: 100%; }
-.market-pokemon-picker select { flex: 1 1 190px; }
-#pokemon-market-status, #pokemon-market-meta, #pokemon-market-comparison-note { color: var(--muted); font-size: 12px; margin: 6px 0; }
+.market-pokemon-picker input { padding: 5px 9px; font: inherit; color: inherit; background: #192438; border: 1px solid var(--border); border-radius: 7px; }
+.market-pokemon-picker input[type="search"] { flex: 1 1 160px; min-width: 0; }
+.market-pokemon-picker input[type="number"] { width: 94px; }
+#pokemon-market-status, #pokemon-market-count, #pokemon-market-meta, #pokemon-market-comparison-note { color: var(--muted); font-size: 12px; margin: 6px 0; }
+#pokemon-market-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr)); gap: 7px; }
+#pokemon-market-more { margin: 8px 0; }
+.pokemon-market-entry { width: 100%; text-align: left; min-height: 66px; }
+.pokemon-market-entry[aria-pressed="true"] { border-color: var(--green); }
+.pokemon-market-entry > span { min-width: 0; overflow-wrap: anywhere; }
+.pokemon-market-entry span span { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; }
+.pokemon-market-entry .pokemon-market-field { color: var(--green); font-weight: 700; }
 .pokemon-market-card, .pokemon-market-price { border: 1px solid var(--border); border-radius: 8px; background: #151e30; padding: 7px 10px; }
 .pokemon-market-card { display: flex; align-items: center; gap: 8px; }
 .pokemon-market-card img { object-fit: contain; image-rendering: pixelated; flex: none; }
@@ -151,8 +166,10 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .log-list small { display: block; color: var(--muted); }
 #journal strong { margin-right: 8px; color: var(--gold); font-size: 12px; }
 #journal strong[data-captured="true"] { color: var(--green); }
+#journal strong[data-shiny="true"] { color: var(--gold); }
 #journal small { color: var(--muted); display: block; }
 .journal-entry { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; }
+.journal-encounter img { width: 28px; height: 28px; margin-right: 6px; vertical-align: middle; object-fit: contain; image-rendering: pixelated; }
 .journal-entry time { color: #d0dffa; font-size: 12px; font-variant-numeric: tabular-nums; }
 .page-heading select { min-width: 0; max-width: 100%; }
 .journal-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }

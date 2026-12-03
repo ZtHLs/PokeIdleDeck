@@ -7,7 +7,11 @@
   <link rel="stylesheet" href="deck.css">
   <script defer src="deck.js"></script>
 </head>
-<body>
+<body class="deck-starting">
+  <div id="deck-startup">
+    <p id="deck-startup-message" role="status">Inicializando o Deck…</p>
+    <button id="deck-startup-retry" type="button" hidden>Tentar novamente</button>
+  </div>
   <header>
     <div class="brand">
       <h1><span class="brand-name">PokeIdle</span><span class="brand-deck">Deck</span><span class="brand-spark" aria-hidden="true">✦</span></h1>
@@ -41,10 +45,10 @@
         <option value="">Selecionar conta</option>
       </select>
       <button type="button" id="market-refresh" disabled>Atualizar</button>
-      <select id="market-mode" aria-label="Seção do Mercado">
-        <option value="items">Itens</option>
-        <option value="pokemon">Precificar Pokémon</option>
-      </select>
+      <div class="market-modes" role="group" aria-label="Seção do Mercado">
+        <button type="button" id="market-items-mode" aria-pressed="true">Itens</button>
+        <button type="button" id="market-pokemon-mode" aria-controls="market-pokemon" aria-pressed="false">Precificar Pokémon</button>
+      </div>
       <select id="market-currency" aria-label="Moeda">
         <option value="gold">Coins</option>
         <option value="orb">Gemas</option>
@@ -53,7 +57,7 @@
     </div>
     <p id="market-status" role="status">Selecione uma conta conectada.</p>
     <div class="market-table" id="market-table" hidden>
-      <table aria-label="Preços unitários dos itens disponíveis para venda">
+      <table aria-label="Preços unitários dos itens da conta">
         <thead>
           <tr>
             <th scope="col">Item</th><th scope="col" title="Quantidade disponível para venda">Qtd.</th>
@@ -66,9 +70,19 @@
     </div>
     <section id="market-pokemon" aria-label="Precificar Pokémon" hidden>
       <div class="market-pokemon-picker">
-        <input type="search" id="pokemon-market-search" aria-label="Buscar Pokémon" placeholder="Nome, apelido ou #ID">
-        <select id="pokemon-market-picker" aria-label="Pokémon da Coleção ou Equipe" disabled></select>
-        <button type="button" id="pokemon-market-price" disabled>Precificar</button>
+        <input type="search" id="pokemon-market-search" aria-label="Buscar Pokémon" placeholder="Nome, apelido ou #ID" disabled>
+        <select id="pokemon-market-location" aria-label="Local do Pokémon" disabled>
+          <option value="all">Equipe e Coleção</option>
+          <option value="Coleção">Só Coleção</option>
+          <option value="Equipe">Só Equipe</option>
+        </select>
+        <select id="pokemon-market-sort" aria-label="Ordenar Pokémon" disabled>
+          <option value="score">Maior nota</option>
+          <option value="level">Maior nível</option>
+          <option value="name">Nome</option>
+        </select>
+        <input type="number" id="pokemon-market-min-score" aria-label="Nota mínima" placeholder="Nota mín." min="0" max="10" step="0.001" disabled>
+        <input type="number" id="pokemon-market-min-level" aria-label="Nível mínimo" placeholder="Nível mín." min="1" step="1" disabled>
       </div>
       <p id="pokemon-market-status" role="status"></p>
       <div id="pokemon-market-result" hidden>
@@ -84,13 +98,16 @@
           </select>
           <div class="market-table pokemon-market-table">
             <table aria-label="Vendas usadas para estimar o preço">
-              <thead><tr><th>Data</th><th>Nível</th><th>Potência</th><th>Nota</th><th>Qualidade</th><th>IV</th><th>Preço vendido</th><th>Preço ajustado</th></tr></thead>
+              <thead><tr><th>Data</th><th>Nível</th><th>Potência</th><th>Nota</th><th>Potencial</th><th>Qualidade</th><th>IV</th><th>Preço vendido</th><th>Preço ajustado</th></tr></thead>
               <tbody id="pokemon-market-rows"></tbody>
             </table>
           </div>
           <p id="pokemon-market-comparison-note"></p>
         </details>
       </div>
+      <p id="pokemon-market-count" role="status"></p>
+      <div id="pokemon-market-list" aria-label="Pokémon disponíveis para precificar" hidden></div>
+      <button type="button" id="pokemon-market-more" hidden>Mostrar mais Pokémon</button>
     </section>
   </main>
   <main id="logs" hidden>

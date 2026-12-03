@@ -24,7 +24,8 @@ export function assessSale(quote, updated, now = Date.now()) {
 export function createMarketPanel(get, invoke, events) {
   const account = get('market-account');
   const currency = get('market-currency');
-  const mode = get('market-mode');
+  const itemsMode = get('market-items-mode');
+  const pokemonMode = get('market-pokemon-mode');
   const refresh = get('market-refresh');
   const search = get('market-search');
   const status = get('market-status');
@@ -33,23 +34,33 @@ export function createMarketPanel(get, invoke, events) {
   const pokemon = createPokemonPricing(get, invoke, events);
   const pokemonView = get('market-pokemon');
   let active = false;
+  let pricing = false;
   let trainerName;
   let sequence = 0;
   let request;
   let owned;
   let updated;
+  let quoteError;
   const listening = events.listen('deck-market-quotes', ({payload: [index, reply]}) => {
     if (!request || request.index !== index || request.requestId !== reply?.requestId) return;
-    finishRequest();
-    if (reply.error || !Array.isArray(reply.items) || !Number.isSafeInteger(reply.updated)) {
-      status.textContent = reply.error || 'O Mercado do PokéIdle retornou uma resposta inválida.';
+    if (!reply.pending) finishRequest();
+    if (reply.error || !Array.isArray(reply.items) || (reply.updated != null && !Number.isSafeInteger(reply.updated))) {
+      showError(reply.error || 'O Mercado do PokéIdle retornou uma resposta inválida.');
       return;
     }
     owned = reply.items.filter(item => typeof item?.name === 'string' && Number.isSafeInteger(item.quantity))
-      .map(item => ({...item, search: searchKey(item.name)}));
+      .map(item => ({...item, search: searchKey(item.name + ' ' + (item.note ?? ''))}));
     updated = reply.updated;
     render();
   }).then(() => true, () => false);
+
+  function showError(message) {
+    if (!owned) status.textContent = message;
+    else {
+      quoteError = message;
+      render();
+    }
+  }
 
   function finishRequest() {
     if (!request) return;
@@ -58,19 +69,24 @@ export function createMarketPanel(get, invoke, events) {
     refresh.disabled = false;
   }
 
-  function cancel() {
+  function cancelRequest() {
     if (request?.started) {
       const {index, requestId} = request;
       invoke('request_market_quotes', {index, requestId, cancel: true}).catch(() => {});
     }
     finishRequest();
+  }
+
+  function cancel() {
+    cancelRequest();
     owned = undefined;
+    quoteError = undefined;
     table.hidden = true;
     rows.replaceChildren();
   }
 
   function render() {
-    if (!owned || mode.value === 'pokemon') return;
+    if (!owned || pricing) return;
     const query = searchKey(search.value.trim());
     const mode = currency.value;
     const now = Date.now();
@@ -82,10 +98,12 @@ export function createMarketPanel(get, invoke, events) {
     const order = {sell: 0, neutral: 1, wait: 2};
     matches.sort((a, b) => order[a.assessment.tone] - order[b.assessment.tone]
       || a.item.name.localeCompare(b.item.name, 'pt-BR'));
-    const stamp = ' · Atualizado ' + clock.format(updated);
+    const stamp = updated != null ? ' · Atualizado ' + clock.format(updated)
+      : request ? ' · Consultando cotações…' : '';
     status.textContent = matches.length ? matches.length + (matches.length === 1 ? ' item' : ' itens') +
       ' · Preços por unidade em ' + (mode === 'gold' ? 'Coins' : 'Gemas') + stamp
-      : owned.length ? 'Nenhum item corresponde à busca.' : 'Nenhum item disponível para venda neste inventário.';
+      : owned.length ? 'Nenhum item corresponde à busca.' : 'Nenhum item deste inventário foi encontrado no Mercado.';
+    if (quoteError) status.textContent += ' ' + quoteError;
     table.hidden = !matches.length;
     const fragment = document.createDocumentFragment();
     for (const {item, quote, assessment} of matches) {
@@ -101,6 +119,12 @@ export function createMarketPanel(get, invoke, events) {
         icon.src = 'https://pokeidle.io' + item.icon;
       } else icon.src = fallback;
       label.append(icon, item.name);
+      if (item.note) {
+        const note = document.createElement('small');
+        note.className = 'market-item-note';
+        note.textContent = item.note;
+        label.append(note);
+      }
       row.insertCell().append(label);
       for (const value of [item.quantity, assessment.target, quote?.lowest, quote?.average]) {
         const cell = row.insertCell();
@@ -120,7 +144,6 @@ export function createMarketPanel(get, invoke, events) {
 
   async function load() {
     cancel();
-    const pricing = mode.value === 'pokemon';
     pokemonView.hidden = !pricing;
     status.hidden = currency.hidden = search.hidden = pricing;
     if (pricing) {
@@ -137,28 +160,37 @@ export function createMarketPanel(get, invoke, events) {
     const task = {index: Number(account.value), requestId: ++sequence};
     request = task;
     refresh.disabled = true;
-    status.textContent = 'Consultando cotações e inventário…';
+    status.textContent = 'Carregando inventário…';
+    task.timeout = setTimeout(() => {
+      cancelRequest();
+      showError('O Mercado do PokéIdle demorou para responder. Tente atualizar.');
+    }, 12_000);
     try {
       const ready = await listening;
       if (request !== task) return;
       if (!ready) throw new Error('Não foi possível receber as cotações. Reabra o Deck.');
-      task.timeout = setTimeout(() => {
-        cancel();
-        status.textContent = 'O Mercado do PokéIdle demorou para responder. Tente atualizar.';
-      }, 12_000);
       task.started = true;
       await invoke('request_market_quotes', {index: task.index, requestId: task.requestId, cancel: false});
     } catch (error) {
       if (request === task) {
         finishRequest();
-        status.textContent = error?.message || String(error);
+        showError(error?.message || String(error));
       }
     }
   }
 
   account.addEventListener('change', () => load());
   refresh.addEventListener('click', load);
-  mode.addEventListener('change', load);
+  for (const button of [itemsMode, pokemonMode]) {
+    button.addEventListener('click', () => {
+      const next = button === pokemonMode;
+      if (next === pricing) return;
+      pricing = next;
+      itemsMode.setAttribute('aria-pressed', String(!pricing));
+      pokemonMode.setAttribute('aria-pressed', String(pricing));
+      load();
+    });
+  }
   search.addEventListener('input', render);
   currency.addEventListener('change', render);
 

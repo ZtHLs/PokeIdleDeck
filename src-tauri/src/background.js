@@ -36,15 +36,20 @@
   let gameSocket;
   let inventory;
   let inventoryLocks;
+  let houses;
+  let bicycles;
+  const assetRarities = ['comum', 'incomum', 'rara', 'mitica', 'lendaria'];
   let marketCatalog;
   let marketQuoteQuery;
   let pokemonMarketQuery;
   let pokemonMarketReady = false;
   let collectionIds = new Set();
   let itemIcons = new Map();
+  let itemIconCatalog;
   let shinyLooks;
   let shinyLooksOutland;
   const ownedPokemon = new Map();
+  const pokemonPortraits = new Map();
   let lastCombat = 0;
   let combatTimer;
   let contextSignature;
@@ -139,7 +144,10 @@
         ...Object.fromEntries(baseStats.map(stat => [stat, entry[stat]])),
       });
     }
-    return {scoring, notaDePokemon: note.notaDePokemon, pokemonSoEmGemas: note.pokemonSoEmGemas};
+    const potential = import('/shared/potencial-nota.mjs')
+      .then(({criarNotaPotencial}) => criarNotaPotencial(id => full.get(Number(id))))
+      .catch(() => undefined);
+    return {scoring, potential, notaDePokemon: note.notaDePokemon, pokemonSoEmGemas: note.pokemonSoEmGemas};
   }
 
   function getScoreCatalog() {
@@ -465,14 +473,15 @@
     publishContext();
   }
 
-  function seen(slot, name, level) {
-    name = clean(name);
+  function seen(slot, mob) {
+    const name = clean(mob.n);
     if (!name || !trainer || position.noCentro) return;
     const key = slot == null ? null : String(slot);
     if (sightings.get(key) === name) return;
     if (sightings.size >= 128) sightings.delete(sightings.keys().next().value);
     sightings.set(key, name);
-    log('shiny_seen', {pokemon: name, level: number(level)});
+    logPokemon('shiny_seen', {pokemon: name, level: number(mob.nv), timestamp: Date.now()},
+      {nome: name, speciesId: mob.speciesId, lookShiny: mob.lookShiny ?? mob.looktype, shiny: true}, place());
   }
 
   function updateFieldMob(slot, changes, combat = false) {
@@ -485,7 +494,7 @@
     fieldMobs.set(key, mob);
     if (mob.tr || mob.dn || mob.bn || mob.ti != null) return;
     if (mob.sh === false || mob.sh === 0) sightings.delete(key);
-    if (mob.sh && (!mob.x || combat)) seen(key, mob.n, mob.nv);
+    if (mob.sh && (!mob.x || combat)) seen(key, mob);
     return mob;
   }
 
@@ -501,6 +510,9 @@
     if (name ?? matching?.pokemon) changes.n = name ?? matching.pokemon;
     if (level != null || matching?.level != null) changes.nv = level ?? matching.level;
     if (shiny != null) changes.sh = shiny;
+    if (pokemon?.speciesId != null) changes.speciesId = pokemon.speciesId;
+    if (pokemon?.looktype != null) changes.looktype = pokemon.looktype;
+    if (pokemon?.lookShiny != null) changes.lookShiny = pokemon.lookShiny;
     const mob = updateFieldMob(slot, changes, true);
     if (terminal) {
       fieldMobs.delete(null);
@@ -515,7 +527,8 @@
       scheduleUltra();
     }
     if (pending.shiny || score > 3.5) {
-      log(pending.shiny ? 'shiny_captured' : 'capture', {...pending.details, score, timestamp: pending.at}, pending.where);
+      logPokemon(pending.shiny ? 'shiny_captured' : 'capture',
+        {...pending.details, score, timestamp: pending.at}, pending.appearance, pending.where);
     }
   }
 
@@ -524,7 +537,9 @@
     const name = clean(pokemon?.nome);
     if (!name || !trainer) return;
     const details = {pokemon: name, level: number(pokemon.level ?? item.levelSelvagem)};
-    const pending = {details, where: place(), shiny: Boolean(pokemon.shiny), at: Date.now()};
+    const {speciesId, looktype, lookShiny, shiny} = pokemon;
+    const appearance = {nome: name, speciesId, looktype, lookShiny, shiny};
+    const pending = {details, appearance, where: place(), shiny: Boolean(shiny), at: Date.now()};
     const score = scoreOf(pokemon) ?? scoreOf(item);
     if (score != null) {
       finishCapture(pending, score);
@@ -568,8 +583,14 @@
       if (!known && !customDrop.test(name ?? '') && !/^(?:raro|lend[aá]ri[oa]|m[ií]tic[oa]|rare|legendary|mythical)$/i.test(drop.raridade ?? '')) continue;
       const pokemon = clean(item.nome);
       const matched = pokemon && encounter?.pokemon === pokemon;
-      log('outland_drop', {item: name ?? known, quantity: number(drop.qtd), pokemon,
-        level: number(item.level ?? item.nivel ?? item.nv) ?? (matched ? encounter.level : undefined)});
+      const id = Number(drop.itemId);
+      const catalogItem = marketCatalog?.find(item => item.id === id);
+      const visual = gameIcon(itemIcons.get(id) ?? drop.icon ?? catalogItem?.icon ?? catalogItem?.icone);
+      const data = {item: name ?? known, quantity: number(drop.qtd), pokemon,
+        level: number(item.level ?? item.nivel ?? item.nv) ?? (matched ? encounter.level : undefined), timestamp: Date.now()};
+      const where = place();
+      if (visual || !Number.isSafeInteger(id)) log('outland_drop', {...data, visual}, where);
+      else void logDropWithIcon(id, data, where);
     }
   }
 
@@ -650,6 +671,9 @@
         return true;
       }
       if (!inventory || !trainer || !Array.isArray(marketCatalog) || gameSocket?.readyState !== WebSocket.OPEN) return false;
+      const items = marketItems();
+      report('market_quotes', {requestId, pending: Boolean(items.length), updated: null, items});
+      if (!items.length) return true;
       if (marketQuoteQuery?.deadline > Date.now()) {
         marketQuoteQuery.requestId = requestId;
         return true;
@@ -660,7 +684,8 @@
         return true;
       } catch {
         marketQuoteQuery = undefined;
-        return false;
+        report('market_quotes', {requestId, error: 'Não foi possível consultar as cotações do PokéIdle.'});
+        return true;
       }
     },
   });
@@ -670,6 +695,15 @@
     const relative = path.startsWith('/') ? path : '/assets/' + path;
     if (/^\/(?:assets|img)\/(?:[\w%.-]+\/)*[\w%.-]+\.(?:png|webp|gif|jpe?g|svg)$/i.test(relative)
       && !relative.split('/').some(part => part === '.' || part === '..')) return relative;
+  }
+
+  async function logDropWithIcon(id, data, where) {
+    const socket = gameSocket;
+    itemIconCatalog ??= fetch('/assets/items-icons.json', {credentials: 'omit', cache: 'force-cache'})
+      .then(response => response.ok ? response.json() : undefined)
+      .catch(() => undefined);
+    const icons = await marketBudget(itemIconCatalog, 1000);
+    if (socket === gameSocket) log('outland_drop', {...data, visual: gameIcon(icons?.[id])}, where);
   }
 
   function updateOwnedPokemon(state) {
@@ -684,9 +718,9 @@
       const id = number(pokemon?.id);
       if (!id) continue;
       const previous = ownedPokemon.get(id) ?? {};
-      for (const field of ['id', 'speciesId', 'nome', 'apelido', 'level', 'slot', 'shiny',
+      for (const field of ['id', 'speciesId', 'nome', 'apelido', 'level', 'nivel', 'slot', 'shiny',
         'potencia', 'quality', 'qualidade', 'ivs', 'iv', 'ivTotal', 'nota', 'refino', 'refinoTotal',
-        'tmAoe', 'tm_aoe', 'tmElemental', 'tm_elemental', 'looktype', 'lookShiny']) {
+        'tmAoe', 'tm_aoe', 'tmElemental', 'tm_elemental', 'looktype', 'lookShiny', 'notaPotencial']) {
         if (Object.hasOwn(pokemon, field)) previous[field] = pokemon[field];
       }
       ownedPokemon.set(id, previous);
@@ -695,7 +729,8 @@
   }
 
   function pokemonLocation(pokemon) {
-    if (pokemon.slot != null || Number(pokemon.id) === Number(activeId)) return 'Equipe';
+    if (Number(pokemon.id) === Number(activeId)) return position.noCentro ? 'Equipe' : 'Em campo';
+    if (pokemon.slot != null) return 'Equipe';
     if (collectionIds.has(Number(pokemon.id))) return 'Coleção';
   }
 
@@ -717,18 +752,30 @@
       name: clean(pokemon.nome ?? species?.nome ?? species?.name), nickname: clean(pokemon.apelido),
       shiny: Boolean(pokemon.shiny), power: bounded(pokemon.potencia, 1, 5),
       quality: bounded(pokemon.quality ?? pokemon.qualidade, 0.1, 4),
-      iv: bounded(iv, 0, 192), score, refinement: bounded(pokemon.refinoTotal ?? pokemon.refino, 0, 100),
+      iv: bounded(iv, 0, 192), score, potential: scoreOf({nota: pokemon.notaPotencial}),
+      refinement: bounded(pokemon.refinoTotal ?? pokemon.refino, 0, 100),
       aoe: Boolean(pokemon.tmAoe ?? pokemon.tm_aoe), zMove: Boolean(pokemon.tmElemental ?? pokemon.tm_elemental),
     };
   }
 
-  async function pokemonPortrait(pokemon, catalog) {
+  function pokemonPortrait(pokemon, catalog) {
     const speciesId = Number(pokemon.speciesId);
     const species = catalog?.scoring.get(speciesId);
     const base = pokemon.looktype ?? species?.looktype;
     const look = number(pokemon.shiny
       ? shinyLooksOutland?.[speciesId] ?? shinyLooks?.[speciesId] ?? pokemon.lookShiny ?? base : base);
     if (!look) return;
+    if (!pokemonPortraits.has(look)) {
+      if (pokemonPortraits.size >= 256) pokemonPortraits.delete(pokemonPortraits.keys().next().value);
+      pokemonPortraits.set(look, renderPokemonPortrait(look).then(portrait => {
+        if (!portrait) pokemonPortraits.delete(look);
+        return portrait;
+      }));
+    }
+    return pokemonPortraits.get(look);
+  }
+
+  async function renderPokemonPortrait(look) {
     try {
       const {carregarOutfit, quadrosDe} = await import('/sprites.mjs');
       const sprite = await carregarOutfit(look);
@@ -745,6 +792,21 @@
       context.drawImage(page, frame.x, frame.y, frame.w, frame.h, (56 - width) >> 1, (56 - height) >> 1, width, height);
       return canvas.toDataURL('image/png');
     } catch {}
+  }
+
+  async function logPokemon(event, data, pokemon, where) {
+    const name = trainer?.name;
+    const socket = gameSocket;
+    let visual = await marketBudget(pokemonPortrait(pokemon), 800);
+    if (!visual) {
+      const catalog = await marketBudget(getScoreCatalog(), 800);
+      if (catalog && pokemon.speciesId == null) {
+        const species = [...catalog.scoring.values()].find(entry => comparableName(entry.name) === comparableName(pokemon.nome));
+        if (species) pokemon = {...pokemon, speciesId: species.pokeId};
+      }
+      visual = await marketBudget(pokemonPortrait(pokemon, catalog), 800);
+    }
+    if (name === trainer?.name && socket === gameSocket) log(event, {...data, visual}, where);
   }
 
   const pokemonMarketDay = 86_400_000;
@@ -777,12 +839,23 @@
     clearTimeout(query.timeout);
     const catalog = await marketBudget(getScoreCatalog(), 1800);
     if (pokemonMarketQuery !== query) return;
-    const profile = pokemonProfile(query.pokemon, catalog);
-    profile.gemsOnly = Boolean(catalog?.pokemonSoEmGemas?.(query.pokemon));
-    const portrait = await marketBudget(pokemonPortrait(query.pokemon, catalog), 1200);
+    const [portrait, potential] = await Promise.all([
+      marketBudget(pokemonPortrait(query.pokemon, catalog), 1200),
+      marketBudget(catalog?.potential, 800),
+    ]);
     if (pokemonMarketQuery !== query) return;
+    const profileOf = pokemon => {
+      const profile = pokemonProfile(pokemon, catalog);
+      if (potential && profile.potential == null) {
+        try { profile.potential = scoreOf({nota: potential(pokemon)}); } catch {}
+      }
+      return profile;
+    };
+    const profile = profileOf(query.pokemon);
+    profile.gemsOnly = Boolean(catalog?.pokemonSoEmGemas?.(query.pokemon));
+    profile.location = pokemonLocation(query.pokemon);
     pokemonMarketQuery = undefined;
-    const sales = query.sales.map(({ficha, ...line}) => ({...pokemonProfile(ficha, catalog), ...line}));
+    const sales = query.sales.map(({ficha, ...line}) => ({...profileOf(ficha), ...line}));
     report('pokemon_market', {requestId: query.requestId, profile, portrait, sales, incomplete: [...query.failed]});
   }
 
@@ -819,22 +892,50 @@
     if (!query.pending.size) void finishPokemonMarket(query);
   }
 
-  async function sendPokemonSelection(query) {
-    const catalog = await marketBudget(getScoreCatalog(), 2400);
-    if (pokemonMarketQuery !== query) return;
+  function sendPokemonSelection(requestId) {
     const pokemon = [];
     for (const entry of ownedPokemon.values()) {
       const location = pokemonLocation(entry);
       if (!location || !clean(entry.nome)) continue;
-      const {id, name, nickname, level, shiny, power, score} = pokemonProfile(entry, catalog);
-      pokemon.push({id, name, nickname, level, shiny, power, score, location});
+      const {id, name, nickname, level, shiny, score} = pokemonProfile(entry);
+      pokemon.push({id, name, nickname, level, shiny, score, location});
     }
-    pokemonMarketQuery = undefined;
-    report('pokemon_market', {requestId: query.requestId, pokemon});
+    report('pokemon_market', {requestId, pokemon});
+    if (pokemon.some(entry => entry.score == null)) {
+      const socket = gameSocket;
+      void getScoreCatalog()?.then(catalog => {
+        if (!catalog || socket !== gameSocket || gameSocket?.readyState !== WebSocket.OPEN) return;
+        const scores = pokemon.filter(entry => entry.score == null).flatMap(({id}) => {
+          const entry = ownedPokemon.get(id);
+          const score = entry && pokemonProfile(entry, catalog).score;
+          return score == null ? [] : [{id, score}];
+        });
+        if (scores.length) report('pokemon_market', {requestId, scores});
+      });
+    }
+  }
+
+  async function sendPokemonPortraits(requestId, ids) {
+    const socket = gameSocket;
+    let catalog;
+    const portraits = await Promise.all(ids.map(async id => {
+      const entry = ownedPokemon.get(id);
+      if (!entry) return {id};
+      let work = pokemonPortrait(entry);
+      if (!work) {
+        catalog ??= marketBudget(getScoreCatalog(), 1800);
+        work = pokemonPortrait(entry, await catalog);
+      }
+      const portrait = await marketBudget(work, 3500);
+      return {id, portrait};
+    }));
+    if (socket === gameSocket && socket.readyState === WebSocket.OPEN) {
+      report('pokemon_market', {requestId, portraits});
+    }
   }
 
   Object.defineProperty(window, 'idleDeckPokemonMarket', {
-    value(requestId, pokemonId, cancel) {
+    value(requestId, pokemonId, cancel, portraitIds) {
       if (cancel) {
         if (pokemonMarketQuery?.requestId === requestId) {
           clearTimeout(pokemonMarketQuery.timeout);
@@ -843,12 +944,14 @@
         return true;
       }
       if (!pokemonMarketReady || !trainer || gameSocket?.readyState !== WebSocket.OPEN) return false;
+      if (Array.isArray(portraitIds)) {
+        void sendPokemonPortraits(requestId, portraitIds);
+        return true;
+      }
       clearTimeout(pokemonMarketQuery?.timeout);
       pokemonMarketQuery = undefined;
       if (pokemonId == null) {
-        const query = {requestId};
-        pokemonMarketQuery = query;
-        void sendPokemonSelection(query);
+        sendPokemonSelection(requestId);
         return true;
       }
       const pokemon = ownedPokemon.get(pokemonId);
@@ -873,7 +976,7 @@
   function receiveMarketQuotes(packet) {
     const query = marketQuoteQuery;
     marketQuoteQuery = undefined;
-    if (query?.requestId == null || Date.now() > query.deadline || !inventory || !marketCatalog) return;
+    if (query?.requestId == null || !inventory || !marketCatalog) return;
     const summary = packet.resumo;
     const averages = packet.medias;
     const isRecord = value => value != null && typeof value === 'object' && !Array.isArray(value);
@@ -882,6 +985,10 @@
       report('market_quotes', {requestId: query.requestId, error: 'O Mercado do PokéIdle retornou uma resposta inválida.'});
       return;
     }
+    report('market_quotes', {requestId: query.requestId, updated: Date.now(), items: marketItems(summary, averages)});
+  }
+
+  function marketItems(summary, averages) {
     const positive = value => Number.isFinite(value) && value > 0 ? value : null;
     const quote = (id, currency, key) => {
       const lowest = positive(summary?.[id]?.[key]);
@@ -890,8 +997,12 @@
       return lowest || average ? {lowest, average, volume} : null;
     };
     const items = [];
+    const catalog = new Map();
     for (const item of marketCatalog) {
-      if (!Number.isInteger(item?.id) || item.id < 1 || item.categoria === 'casa' || item.categoria === 'bicicleta') continue;
+      if (!Number.isInteger(item?.id) || item.id < 1) continue;
+      catalog.set(item.id, item);
+      if (item.categoria === 'casa' || item.categoria === 'bicicleta' ||
+        (item.id >= 70040 && item.id <= 70044) || (item.id >= 70080 && item.id <= 70084)) continue;
       const stock = inventory[item.id];
       if (!Number.isSafeInteger(stock) || stock <= 0) continue;
       const locked = verifiedQuantity(inventoryLocks?.[item.id]) ?? 0;
@@ -901,14 +1012,46 @@
         name, quantity, icon: gameIcon(itemIcons.get(item.id) ?? item.icon ?? item.icone), gold: quote(item.id, 'gold', 'minGold'), orb: quote(item.id, 'orb', 'minOrb'),
       });
     }
-    report('market_quotes', {requestId: query.requestId, updated: Date.now(), items});
+    for (const [category, state, base, label] of [
+      ['casa', houses, 70040, 'Casa'], ['bicicleta', bicycles, 70080, 'Bicicleta'],
+    ]) {
+      const entries = Array.isArray(state?.lista) ? [...state.lista] : [];
+      if (category === 'bicicleta' && state?.equipada != null && !entries.some(entry => entry?.id === state.equipada)) {
+        entries.push({id: state.equipada, rar: state.equipadaRar});
+      }
+      for (const entry of entries) {
+        const instanceId = number(entry?.id);
+        const rarity = assetRarities.indexOf(entry?.rar);
+        if (!instanceId || rarity === -1) continue;
+        const id = base + rarity;
+        const item = catalog.get(id);
+        const type = clean(item?.nome) ?? label + ' ' + ['comum', 'incomum', 'rara', 'mítica', 'lendária'][rarity];
+        const note = entry.anunciada ? 'Anunciada' : category === 'casa'
+          ? (entry.emUso !== false || instanceId === Number(state.dentro) ? 'Em uso' : undefined)
+          : (instanceId === Number(state.equipada) ? 'Equipada' : undefined);
+        const icon = gameIcon(itemIcons.get(id) ?? item?.icon ?? item?.icone)
+          ?? '/img/itens/' + category + '-' + entry.rar + '.png';
+        items.push({name: type + ' #' + instanceId, quantity: 1, icon, note,
+          gold: quote(id, 'gold', 'minGold'), orb: quote(id, 'orb', 'minOrb')});
+      }
+    }
+    return items;
+  }
+
+  function updateMarketInventory(state, full = state?.cheio) {
+    if (!state) return;
+    if (full || Object.hasOwn(state, 'items')) inventory = state.items ?? {};
+    if (full || Object.hasOwn(state, 'automation')) inventoryLocks = state.automation?.itensPresos;
+    if (full || Object.hasOwn(state, 'casa')) houses = state.casa;
+    if (full || Object.hasOwn(state, 'bicicleta')) bicycles = state.bicicleta;
   }
 
   function receive(event) {
     const text = event.data;
     if (typeof text !== 'string' || text.length > 6_000_000) return;
-    const kind = /^\{\s*"t"\s*:\s*"(batalha|campo(?:\.init)?|estado|welcome|market)"/.exec(text)?.[1];
-    if (!kind) return;
+    const firstKind = /^\s*\{\s*"t"\s*:\s*"([\w.]+)"/.exec(text)?.[1];
+    const kind = firstKind ?? /"t"\s*:\s*"(batalha|campo(?:\.init)?|estado|welcome|market)"/.exec(text)?.[1];
+    if (!/^(batalha|campo(?:\.init)?|estado|welcome|market)$/.test(kind)) return;
     if (kind === 'batalha') {
       markCombat();
       if (!/"(?:hunt|levelup|capturado|spawn|bola|morte|fugiu|marketVendido|marketComprado(?:Lote)?)"/.test(text)) return;
@@ -918,14 +1061,14 @@
       && (!pokemonMarketQuery || !/"aba"\s*:\s*"historicoGlobal"/.test(text))) return;
     const needsEncounterDetails = encounter?.slot != null && (!encounter.pokemon || encounter.level == null);
     if (kind === 'campo' && !/"(?:mobs|fora|centro)"\s*:/.test(text)) return;
-    if (kind === 'estado' && !/"(?:cheio|huntSlug|noCentro|casa|boss|safari|mistico|activeId|pkMud|pkFora|pokemons|gold|orbs|diamonds|nick|xp|xpProximo|balls|items|automation)"\s*:/.test(text)
+    if (kind === 'estado' && !/"(?:cheio|huntSlug|noCentro|casa|bicicleta|boss|safari|mistico|activeId|pkMud|pkFora|pokemons|gold|orbs|diamonds|nick|xp|xpProximo|balls|items|automation)"\s*:/.test(text)
       && (!pendingScores.size || !text.includes('"pokemons"'))) return;
     let packet;
     try { packet = JSON.parse(text); } catch { return; }
+    if (packet.t !== kind) return;
     if (kind === 'welcome') {
       const state = packet.estado;
-      inventory = state ? state.items ?? {} : undefined;
-      inventoryLocks = state?.automation?.itensPresos;
+      updateMarketInventory(state, true);
       marketCatalog = packet.mercado?.catalogo;
       itemIcons = new Map((packet.itensNossos ?? []).map(item => [item.id, item.icon]));
       shinyLooks = packet.shinyLooks;
@@ -976,12 +1119,7 @@
       else if (packet.aba === 'historicoGlobal') receivePokemonMarket(packet);
       else receiveMarketHistory(packet);
     } else if (kind === 'estado') {
-      if (packet.estado && (packet.estado.cheio || Object.hasOwn(packet.estado, 'items'))) {
-        inventory = packet.estado.items ?? {};
-      }
-      if (packet.estado && (packet.estado.cheio || Object.hasOwn(packet.estado, 'automation'))) {
-        inventoryLocks = packet.estado.automation?.itensPresos;
-      }
+      updateMarketInventory(packet.estado);
       identify(packet.estado?.nick ?? trainer?.name, packet.estado?.level ?? trainer?.level);
       publishBalances(packet.estado);
       updateUltraStats(packet.estado);
@@ -1064,12 +1202,12 @@
         pokemonMarketQuery = undefined;
         ownedPokemon.clear();
         collectionIds.clear();
-        inventory = inventoryLocks = marketCatalog = marketQuoteQuery = undefined;
+        inventory = inventoryLocks = houses = bicycles = marketCatalog = marketQuoteQuery = undefined;
         socket.addEventListener('message', event => { if (gameSocket === socket) receive(event); });
         socket.addEventListener('close', () => {
           if (gameSocket !== socket) return;
           const requestId = marketQuoteQuery?.requestId;
-          inventory = inventoryLocks = marketCatalog = marketQuoteQuery = undefined;
+          inventory = inventoryLocks = houses = bicycles = marketCatalog = marketQuoteQuery = undefined;
           if (requestId != null) report('market_quotes', {requestId, error: 'A conta perdeu a conexão com o PokéIdle.'});
           const pokemonRequestId = pokemonMarketQuery?.requestId;
           pokemonMarketReady = false;
