@@ -52,17 +52,29 @@ Os cartões mostram o treinador, o mapa, a hunt e o Pokémon selvagem com o nív
 
 Em **Logs → Sistema**, **Limpar logs** apaga o histórico de conexões de todas as contas após confirmar. Em **Configurações**, o botão **F5** fica ao lado de **Encerrar sessão** e recarrega a página da conta aberta em segundo plano.
 
-Eventos de atividade, quedas de conexão, reconexões e vendas ao vivo aparecem por oito segundos no canto inferior direito do monitor ativo, inclusive quando o Deck está na bandeja. Os avisos mostram o treinador e os detalhes do evento, usam a cor da conta e têm 100% de opacidade. Clique no **×** para dispensar o aviso. Em **Logs**, desmarque **Notificações** para suspender os avisos e continuar registrando os eventos.
+Eventos de atividade, quedas de conexão, reconexões e vendas ao vivo aparecem por oito segundos no canto inferior direito do monitor ativo, inclusive quando o Deck está na bandeja. Os avisos mostram o treinador e os detalhes do evento, usam a cor da conta e têm 100% de opacidade. Nas vendas, **Valor recebido** indica o valor líquido que entrou na conta após a taxa do Mercado. Clique no **×** para dispensar o aviso. Em **Logs**, desmarque **Notificações** para suspender os avisos e continuar registrando os eventos.
 
-Em **Logs → Vendas**, o Deck consulta o histórico do Mercado da Comunidade das contas conectadas e guarda até 120 vendas por conta. Cada registro mostra o item ou Pokémon, o nível quando informado, o preço em Coins ou Gemas, o treinador e o horário local da venda. Use **Atualizar vendas** para consultar novamente a conta do filtro ou todas as contas abertas.
+Em **Logs → Vendas**, o Deck consulta o histórico do Mercado da Comunidade das contas conectadas e guarda até 120 vendas por conta. Cada registro mostra o item ou Pokémon, o nível quando informado, o preço bruto da venda em Coins ou Gemas, o treinador e o horário local da venda. Use **Atualizar vendas** para consultar novamente a conta do filtro ou todas as contas abertas.
 
 Em **Logs → Compras**, o Deck sincroniza até 120 compras do Mercado da Comunidade por conta. Você pode filtrar por conta e consultar o histórico com **Atualizar compras**. Os cards de logs usam a mesma cor da conta na barra de navegação.
 
 ## Mercado
 
-Abra **Mercado** e selecione uma conta conectada. O Deck usa a sessão dessa conta para consultar o Mercado da Comunidade diretamente no PokéIdle. A tabela cruza o catálogo oficial com as quantidades disponíveis para venda no inventário. Alterne entre **Coins** e **Gemas**, busque um item ou clique em **Atualizar** para consultar novamente.
+Abra **Mercado** e selecione uma conta conectada. O Deck usa essa sessão para consultar o Mercado da Comunidade diretamente no PokéIdle.
+
+### Itens
+
+A tabela mostra os ícones dos itens e cruza o catálogo oficial com as quantidades disponíveis para venda no inventário. Alterne entre **Coins** e **Gemas**, busque um item ou clique em **Atualizar** para consultar novamente.
 
 A sugestão é por unidade. O Deck compara o menor anúncio com a média de vendas de sete dias. Exibe **Bom para vender** quando o menor anúncio está pelo menos 10% acima da média e **Aguardar** quando está pelo menos 10% abaixo. O preço sugerido parte da média e pode baixar até 10% para se aproximar dos anúncios. O sinal depende de uma cotação de até uma hora e de pelo menos sete unidades vendidas em sete dias. A consulta roda sob demanda enquanto a aba está aberta.
+
+### Precificar Pokémon
+
+1. No seletor da aba **Mercado**, escolha **Precificar Pokémon**.
+2. Selecione um Pokémon da **Equipe** ou **Coleção** da conta. O seletor mostra nome, nível e nota quando disponível. Busque pelo nome, apelido ou ID para filtrar coleções grandes.
+3. Clique em **Precificar**. O card mostra os atributos e o retrato do Pokémon quando disponível. Use **Copiar preço** na moeda em que pretende anunciar.
+
+O Deck estima uma faixa e um preço de anúncio em **Gemas** e **Coins** usando vendas concluídas da mesma espécie e condição shiny nos últimos 30 dias. Dá mais peso às vendas recentes e semelhantes e ajusta o preço para cima ou para baixo conforme as diferenças de nota, nível, potência, refino e golpes extras. Quando falta a nota, usa qualidade e IV na comparação. Em **Vendas comparáveis**, você pode conferir o preço vendido e o ajustado. Se a amostra de uma moeda for pequena demais, o painel avisa.
 
 ## Modo de descanso
 
