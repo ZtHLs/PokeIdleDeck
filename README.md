@@ -52,6 +52,8 @@ Os cartões mostram o treinador, o mapa, a hunt e o Pokémon selvagem com o nív
 
 Em **Logs → Sistema**, **Limpar logs** apaga o histórico de conexões de todas as contas após confirmar.
 
+Novas entradas em **Logs → Atividade** aparecem por cinco segundos no canto inferior direito do monitor ativo, inclusive quando o Deck está na bandeja. Os avisos mostram o treinador e os detalhes do evento, usam a cor da conta e têm 75% de opacidade. O aplicativo em uso mantém o foco e recebe os cliques. Quando há vários avisos, o Deck mostra um de cada vez.
+
 Em **Logs → Vendas**, o Deck consulta o histórico do Mercado da Comunidade das contas conectadas e guarda até 120 vendas por conta. Cada registro mostra o item ou Pokémon, o nível quando informado, o preço em Coins ou Gemas, o treinador e o horário local da venda. Use **Atualizar vendas** para consultar novamente a conta do filtro ou todas as contas abertas.
 
 Em **Logs → Compras**, o Deck sincroniza até 120 compras do Mercado da Comunidade por conta. Você pode filtrar por conta e consultar o histórico com **Atualizar compras**. Os cards de logs usam a mesma cor da conta na barra de navegação.

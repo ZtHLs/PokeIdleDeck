@@ -3,6 +3,7 @@
 mod extensions;
 mod telemetry;
 mod activity;
+mod activity_toast;
 mod presence;
 mod system_log;
 mod catalog;
@@ -135,54 +136,80 @@ fn profile_location(root: &std::path::Path, index: usize, account: &Account, eco
     }
 }
 
-fn layout(app: &AppHandle, deck: &mut Deck) -> tauri::Result<()> {
+fn layout(app: &AppHandle) -> Result<(), String> {
     let Some(window) = app.get_window("deck") else { return Ok(()); };
-    let size = window.inner_size()?.to_logical::<f64>(window.scale_factor()?);
+    let state = app.state::<Mutex<Deck>>();
+    let (selected, old, next, low) = {
+        let deck = state.lock().map_err(message)?;
+        let next = if deck.in_tray { None } else {
+            deck.selected.map(|index| if deck.cockpit { cockpit_view(index) } else { account_view(index) })
+        };
+        let low = !deck.cockpit && deck.selected.is_some_and(|index| deck.sessions[index].low_memory());
+        (deck.selected, deck.visible.clone(), next, low)
+    };
+    let size = window.inner_size().map_err(message)?.to_logical::<f64>(window.scale_factor().map_err(message)?);
     let header = if size.width >= 1080.0 { 106.0 } else if size.width <= COMPACT_WIDTH { COMPACT_HEADER } else { HEADER };
     let game_size = LogicalSize::new(size.width, (size.height - header).max(1.0));
     let mut dashboard_size = size;
-    if deck.selected.is_some() { dashboard_size.height = header; }
+    if selected.is_some() { dashboard_size.height = header; }
     if let Some(dashboard) = app.get_webview("dashboard") {
-        dashboard.set_size(dashboard_size)?;
+        dashboard.set_size(dashboard_size).map_err(message)?;
     }
-    let next = if deck.in_tray { None } else {
-        deck.selected.map(|index| if deck.cockpit { cockpit_view(index) } else { account_view(index) })
-    };
-    if deck.visible != next {
-        if let Some(old) = deck.visible.as_deref().and_then(|label| app.get_webview(label)) {
-            old.hide()?;
+    if old != next {
+        if let Some(old) = old.as_deref().and_then(|label| app.get_webview(label)) {
+            old.hide().map_err(message)?;
             extensions::memory_target(&old, true);
         }
-        if let Some(view) = next.as_deref().and_then(|label| app.get_webview(label)) {
-            let low = !deck.cockpit && deck.selected.is_some_and(|index| deck.sessions[index].low_memory());
+    }
+    if let Some(view) = next.as_deref().and_then(|label| app.get_webview(label)) {
+        view.set_position(LogicalPosition::new(0.0, header)).map_err(message)?;
+        view.set_size(game_size).map_err(message)?;
+        if old != next {
             extensions::memory_target(&view, low);
-            view.show()?;
+            view.show().map_err(message)?;
         }
-        deck.visible = next;
     }
-    if let Some(view) = deck.visible.as_deref().and_then(|label| app.get_webview(label)) {
-        view.set_position(LogicalPosition::new(0.0, header))?;
-        view.set_size(game_size)?;
-    }
+    state.lock().map_err(message)?.visible = next;
     Ok(())
 }
 
-fn tray_mode(app: &AppHandle, in_tray: bool) -> tauri::Result<()> {
+async fn update_layout(
+    app: &AppHandle,
+    update: impl FnOnce(&AppHandle) -> Result<(), String> + Send + 'static,
+) -> Result<Snapshot, String> {
+    let (send, mut receive) = tauri::async_runtime::channel(1);
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let state = handle.state::<Mutex<Deck>>();
+        let result = (|| {
+            update(&handle)?;
+            layout(&handle)?;
+            let deck = state.lock().map_err(message)?;
+            Ok(snapshot(&handle, &deck))
+        })();
+        let _ = send.try_send(result);
+    }).map_err(message)?;
+    receive.recv().await.ok_or_else(|| "A janela do PokeIdleDECK foi encerrada.".to_owned())?
+}
+
+fn tray_mode(app: &AppHandle, in_tray: bool) -> Result<(), String> {
     let Some(window) = app.get_window("deck") else { return Ok(()); };
-    if let Ok(mut deck) = app.state::<Mutex<Deck>>().lock() {
+    {
+        let state = app.state::<Mutex<Deck>>();
+        let mut deck = state.lock().map_err(message)?;
         if in_tray && deck.in_tray { return Ok(()); }
         deck.in_tray = in_tray;
-        layout(app, &mut deck)?;
     }
+    layout(app)?;
     if in_tray {
         if let Some(dashboard) = app.get_webview("dashboard") { extensions::memory_target(&dashboard, true); }
         refresh_tray(app);
-        window.hide()?;
+        window.hide().map_err(message)?;
     } else {
         if let Some(dashboard) = app.get_webview("dashboard") { extensions::memory_target(&dashboard, false); }
-        window.unminimize()?;
-        window.show()?;
-        window.set_focus()?;
+        window.unminimize().map_err(message)?;
+        window.show().map_err(message)?;
+        window.set_focus().map_err(message)?;
     }
     let _ = app.emit_to(EventTarget::webview("dashboard"), "deck-tray", in_tray);
     Ok(())
@@ -352,42 +379,44 @@ async fn select_account(
             game_view(&app, index, &account, economy)?;
         }
     }
-    let mut deck = state.lock().map_err(message)?;
-    deck.selected = index;
-    deck.cockpit = false;
-    layout(&app, &mut deck).map_err(message)?;
-    let result = snapshot(&app, &deck);
-    drop(deck);
+    let result = update_layout(&app, move |app| {
+        let state = app.state::<Mutex<Deck>>();
+        let mut deck = state.lock().map_err(message)?;
+        deck.selected = index;
+        deck.cockpit = false;
+        Ok(())
+    }).await?;
     refresh_tray(&app);
     Ok(result)
 }
 
 #[tauri::command]
 async fn close_account(
-    webview: Webview, app: AppHandle, state: State<'_, Mutex<Deck>>, index: usize,
+    webview: Webview, app: AppHandle, index: usize,
 ) -> Result<Snapshot, String> {
     require_dashboard(&webview)?;
     validate_index(index)?;
     if let Some(view) = app.get_webview(&cockpit_view(index)) { view.close().map_err(message)?; }
     if let Some(view) = app.get_webview(&account_view(index)) { view.close().map_err(message)?; }
     catalog::detach(&app, index);
-    let mut deck = state.lock().map_err(message)?;
-    if let Some(transition) = deck.connections[index].closed(system_log::Kind::Closed) {
-        system_log::record(&mut deck, index, transition);
-        system_log::save_later(&app);
-    }
-    deck.connections[index] = system_log::Connection::default();
-    deck.trainers[index] = None;
-    deck.sessions[index] = activity::Session::default();
-    if deck.selected == Some(index) {
-        deck.selected = None;
-        deck.cockpit = false;
-    }
-    layout(&app, &mut deck).map_err(message)?;
-    let result = snapshot(&app, &deck);
-    drop(deck);
+    let result = update_layout(&app, move |app| {
+        let state = app.state::<Mutex<Deck>>();
+        let mut deck = state.lock().map_err(message)?;
+        if let Some(transition) = deck.connections[index].closed(system_log::Kind::Closed) {
+            system_log::record(&mut deck, index, transition);
+        }
+        deck.connections[index] = system_log::Connection::default();
+        deck.trainers[index] = None;
+        deck.sessions[index] = activity::Session::default();
+        if deck.selected == Some(index) {
+            deck.selected = None;
+            deck.cockpit = false;
+        }
+        Ok(())
+    }).await;
+    system_log::save_later(&app);
     refresh_tray(&app);
-    Ok(result)
+    result
 }
 
 #[tauri::command]
@@ -409,22 +438,29 @@ async fn account_tool(
                 extensions::open_rotom(&app, &game, index, &cockpit_view(index), game_position(), folder, args, name)?;
             }
         }
-        "game" => {}
-        "reload" => game.reload().map_err(message)?,
+        "game" | "reload" => {}
         _ => return Err("Esta ferramenta está desativada nesta conta.".into()),
     }
-    let mut deck = state.lock().map_err(message)?;
-    if tool == "reload" {
-        if let Some(transition) = deck.connections[index].disconnected(system_log::Kind::Reloading) {
-            system_log::record(&mut deck, index, transition);
-            system_log::save_later(&app);
+    let reload = tool == "reload";
+    let result = update_layout(&app, move |app| {
+        let state = app.state::<Mutex<Deck>>();
+        let mut deck = state.lock().map_err(message)?;
+        if reload {
+            if let Some(transition) = deck.connections[index].disconnected(system_log::Kind::Reloading) {
+                system_log::record(&mut deck, index, transition);
+            }
+            deck.trainers[index] = None;
+            deck.sessions[index] = activity::Session::default();
         }
-        deck.trainers[index] = None;
-        deck.sessions[index] = activity::Session::default();
+        deck.cockpit = tool == "rotom";
+        drop(deck);
+        if reload { game.reload().map_err(message)?; }
+        Ok(())
+    }).await;
+    if reload {
+        system_log::save_later(&app);
     }
-    deck.cockpit = tool == "rotom";
-    layout(&app, &mut deck).map_err(message)?;
-    Ok(snapshot(&app, &deck))
+    result
 }
 
 #[tauri::command]
@@ -520,8 +556,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
             if handle.get_window("deck").is_some_and(|window| window.is_minimized().unwrap_or(false)) {
                 let _ = tray_mode(&handle, true);
-            } else if let Ok(mut deck) = handle.state::<Mutex<Deck>>().try_lock() {
-                let _ = layout(&handle, &mut deck);
+            } else {
+                let _ = layout(&handle);
             }
         }
         _ => {}

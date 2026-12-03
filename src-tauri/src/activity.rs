@@ -4,7 +4,7 @@ use tauri::{AppHandle, Emitter, EventTarget, Manager, Webview};
 use webview2_com::{CoTaskMemPWSTR, WebMessageReceivedEventHandler};
 use windows_core::PWSTR;
 
-const LIMIT: usize = 120;
+pub(super) const LIMIT: usize = 120;
 const MARKET_LIMIT: usize = 120;
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -98,6 +98,42 @@ pub struct Entry {
     item: Option<String>,
     quantity: Option<u32>,
     timestamp: u64,
+}
+
+impl Entry {
+    fn notification(&self) -> super::activity_toast::Toast {
+        let title = match self.event {
+            EventKind::ShinySeen => "Shiny avistado",
+            EventKind::ShinyCaptured => "Shiny capturado",
+            EventKind::Capture => "Captura",
+            EventKind::OutlandDrop => "Drop raro da Outland",
+        };
+        let mut details = Vec::new();
+        if let Some(item) = &self.item {
+            details.push(match self.quantity.filter(|quantity| *quantity > 1) {
+                Some(quantity) => format!("{item} ×{quantity}"),
+                None => item.clone(),
+            });
+        }
+        if let Some(pokemon) = &self.pokemon {
+            details.push(pokemon.clone());
+        }
+        if let Some(level) = self.level {
+            details.push(format!("NV {level}"));
+        }
+        if let Some(score) = self.score {
+            details.push(format!("Nota {score:.3}").replace('.', ","));
+        }
+        super::activity_toast::Toast {
+            account: self.account,
+            title,
+            detail: details.join(" · "),
+            identity: format!("{} · NV {}", self.trainer.name, self.trainer.level),
+            map: self.map.as_ref().map(|map| format!("Mapa · {map}")),
+            hunt: self.hunt.as_ref().map(|hunt| format!("Hunt · {hunt}")),
+            captured: matches!(self.event, EventKind::ShinyCaptured | EventKind::Capture),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
@@ -392,6 +428,7 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             if deck.journal.len() >= LIMIT { deck.journal.pop_back(); }
             deck.journal.push_front(entry.clone());
             drop(deck);
+            super::activity_toast::enqueue(app, entry.notification());
             notify(app, "deck-log", entry);
         }
     }
