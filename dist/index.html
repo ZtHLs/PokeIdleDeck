@@ -10,15 +10,14 @@
 <body>
   <header>
     <div class="brand">
-      <img class="mark" src="pokebola.png" width="38" height="38" alt="">
       <h1><span class="brand-name">PokeIdle</span><span class="brand-deck">Deck</span><span class="brand-spark" aria-hidden="true">✦</span></h1>
       <span id="mode" class="mode" hidden></span>
     </div>
     <nav id="navigation" aria-label="Contas e painel"></nav>
     <div class="actions" id="actions" hidden>
       <button type="button" data-tool="game" id="game">Jogo</button>
-      <button type="button" data-tool="hunt" id="hunt">PokeCatch</button>
-      <button type="button" data-tool="rotom" id="rotom">Rotom Sniper</button>
+      <button type="button" data-tool="hunt" id="hunt">DexHunt</button>
+      <button type="button" data-tool="rotom" id="rotom">PokeSniper</button>
       <button type="button" data-tool="reload">Recarregar</button>
       <button type="button" id="close-active">Encerrar sessão</button>
     </div>
@@ -38,10 +37,11 @@
   <main id="logs" hidden>
     <div class="page-heading">
       <h2>Logs</h2>
-      <label class="presence-setting"><input type="checkbox" id="discord-activity"> Anti-Afk Device</label>
+      <label class="presence-setting"><input type="checkbox" id="discord-activity"> Anti-AFK do dispositivo</label>
     </div>
     <div class="log-switch" role="group" aria-label="Tipo de log">
       <button type="button" id="activity-tab" aria-controls="activity-log" aria-pressed="true">Atividade</button>
+      <button type="button" id="sales-tab" aria-controls="sales-log" aria-pressed="false">Vendas</button>
       <button type="button" id="system-tab" aria-controls="system-log" aria-pressed="false">Sistema</button>
     </div>
     <section id="activity-log" aria-label="Logs de atividade">
@@ -56,6 +56,18 @@
     </div>
     <p id="extensions-status" role="status"></p>
     <ol id="journal"></ol>
+    </section>
+    <section id="sales-log" aria-labelledby="sales-title" hidden>
+      <div class="page-heading">
+        <h3 id="sales-title">Vendas do Mercado da Comunidade</h3>
+        <div class="journal-controls">
+          <select id="sales-filter" aria-label="Filtrar vendas por conta">
+            <option value="">Todas as contas</option>
+          </select>
+          <button type="button" id="sales-refresh">Atualizar vendas</button>
+        </div>
+      </div>
+      <ol id="sales-history" class="log-list"></ol>
     </section>
     <section id="system-log" aria-label="Logs de sistema" hidden>
       <div class="page-heading">

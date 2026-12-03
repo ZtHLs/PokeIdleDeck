@@ -25,7 +25,11 @@
   const customDrop = /^(?:sacrifice bone|osso (?:de|do) sacrif[ií]cio|shiny egg fragment|fragmento de ovo shiny)$/i;
   const huntFields = ['huntSlug', 'noCentro', 'casa', 'boss', 'safari', 'mistico'];
   const sightings = new Map();
+  const fieldMobs = new Map();
   const pendingScores = new Map();
+  let salesSequence = 1_000_000_000 + Math.floor(Math.random() * 1_000_000);
+  let salesSync;
+  let salesQueued = false;
   let hunts = new Map();
   let position = {};
   let trainer;
@@ -429,13 +433,14 @@
     const next = place();
     if (next.map !== original.map || next.hunt !== original.hunt) {
       sightings.clear();
+      fieldMobs.clear();
       encounter = undefined;
       publishContext();
     }
   }
 
   function log(event, data, where = place()) {
-    if (trainer) report('event', {event, ...where, ...data});
+    if (trainer) report('event', {event, trainer, ...where, ...data});
   }
 
   function trackEncounter(pokemon, level, slot) {
@@ -452,13 +457,45 @@
   function seen(slot, name, level) {
     name = clean(name);
     if (!name || !trainer || position.noCentro) return;
-    const identity = name + '|' + level;
-    if (slot != null && sightings.get(slot) === identity) return;
-    if (slot != null) {
-      if (sightings.size >= 128) sightings.delete(sightings.keys().next().value);
-      sightings.set(slot, identity);
-    }
+    const key = slot == null ? null : String(slot);
+    if (sightings.get(key) === name) return;
+    if (sightings.size >= 128) sightings.delete(sightings.keys().next().value);
+    sightings.set(key, name);
     log('shiny_seen', {pokemon: name, level: number(level)});
+  }
+
+  function updateFieldMob(slot, changes, combat = false) {
+    const key = slot == null ? null : String(slot);
+    const prior = fieldMobs.get(key);
+    const respawned = prior?.x && (changes.x === false || changes.x === 0);
+    const mob = respawned ? changes : {...prior, ...changes};
+    if (respawned) sightings.delete(key);
+    if (!prior && fieldMobs.size >= 128) fieldMobs.delete(fieldMobs.keys().next().value);
+    fieldMobs.set(key, mob);
+    if (mob.tr || mob.dn || mob.bn || mob.ti != null) return;
+    if (mob.sh === false || mob.sh === 0) sightings.delete(key);
+    if (mob.sh && (!mob.x || combat)) seen(key, mob.n, mob.nv);
+    return mob;
+  }
+
+  function battleMob(item, pokemon) {
+    const name = clean(item.nome ?? pokemon?.nome);
+    const terminal = ['morte', 'fugiu', 'capturado'].includes(item.k);
+    const slot = item.slot ?? (terminal && name && (!encounter?.pokemon || name === encounter.pokemon)
+      ? encounter?.slot : undefined);
+    const matching = slot != null && String(slot) === String(encounter?.slot) ? encounter : undefined;
+    const level = item.levelSelvagem ?? item.level ?? item.nivel ?? item.nv;
+    const shiny = item.shiny ?? pokemon?.shiny;
+    const changes = {};
+    if (name ?? matching?.pokemon) changes.n = name ?? matching.pokemon;
+    if (level != null || matching?.level != null) changes.nv = level ?? matching.level;
+    if (shiny != null) changes.sh = shiny;
+    const mob = updateFieldMob(slot, changes, true);
+    if (terminal) {
+      fieldMobs.delete(null);
+      sightings.delete(null);
+    }
+    return mob;
   }
 
   function finishCapture(pending, score) {
@@ -544,18 +581,67 @@
     if (toggle) ultraRequested = false;
   }
 
+  function requestSales(page = 0, received = 0) {
+    if (!trainer || gameSocket?.readyState !== WebSocket.OPEN) return;
+    if (page === 0 && salesSync && Date.now() < salesSync.deadline) {
+      salesQueued = true;
+      return;
+    }
+    salesSync = {page, received, seq: ++salesSequence, deadline: Date.now() + 12_000};
+    try {
+      gameSocket.send(JSON.stringify({t: 'market.historico', pagina: page, seq: salesSync.seq}));
+    } catch {
+      salesSync = undefined;
+    }
+  }
+
+  function receiveSales(packet) {
+    if (packet.aba !== 'historico' || !Array.isArray(packet.linhas) || !trainer) return;
+    const sync = salesSync;
+    const requested = sync && packet.seq === sync.seq && packet.pagina === sync.page;
+    if (packet.seq >= 1_000_000_000 && !requested) return;
+    const rows = packet.linhas.slice(0, 120).flatMap(line => {
+      const description = clean(line.descricao);
+      const pokemon = line.tipo === 'pokemon';
+      const levelText = pokemon && description?.match(/\s+(?:nv|lv|lvl|nível|level)\.?\s*(\d[\d.,]*)/i);
+      const item = (pokemon && (clean(line.ficha?.nome) ?? (levelText && clean(description.slice(0, levelText.index))))) || description;
+      const level = pokemon ? number(line.ficha?.level ?? line.ficha?.nivel ?? levelText?.[1]) : undefined;
+      const price = Number(line.bruto);
+      const currency = line.moeda === 'orb' ? 'gems' : line.moeda === 'gold' || line.moeda == null ? 'coins' : undefined;
+      const timestamp = Number(line.em);
+      if (!item || !currency || !Number.isSafeInteger(price) || price < 1 || !Number.isSafeInteger(timestamp) || timestamp < 1) return [];
+      const id = line.id == null ? undefined : clean(String(line.id));
+      return [{id, item, level, shiny: Boolean(pokemon && line.ficha?.shiny), price, currency, timestamp}];
+    });
+    if (rows.length) report('sales', {trainer: trainer.name, rows});
+    if (!requested) return;
+    const received = sync.received + packet.linhas.length;
+    if (packet.linhas.length && received < 120 && sync.page < 7
+      && received < Number(packet.total)) {
+      requestSales(sync.page + 1, received);
+    } else {
+      salesSync = undefined;
+      if (salesQueued) {
+        salesQueued = false;
+        requestSales();
+      }
+    }
+  }
+
+  window.addEventListener('idledeck-refresh-sales', () => requestSales());
+
   function receive(event) {
     const text = event.data;
     if (typeof text !== 'string' || text.length > 6_000_000) return;
-    const kind = /^\{\s*"t"\s*:\s*"(batalha|campo(?:\.init)?|estado|welcome)"/.exec(text)?.[1];
+    const kind = /^\{\s*"t"\s*:\s*"(batalha|campo(?:\.init)?|estado|welcome|market)"/.exec(text)?.[1];
     if (!kind) return;
     if (kind === 'batalha') {
       markCombat();
-      if (!/"(?:hunt|levelup|capturado|spawn|bola|morte|fugiu)"/.test(text)) return;
+      if (!/"(?:hunt|levelup|capturado|spawn|bola|morte|fugiu|marketVendido)"/.test(text)) return;
     }
+    if (kind === 'market' && !/"aba"\s*:\s*"historico"/.test(text)) return;
     const needsEncounterDetails = encounter?.slot != null && (!encounter.pokemon || encounter.level == null);
-    if (kind === 'campo' && !needsEncounterDetails
-      && !/"(?:sh|centro)"\s*:\s*(?:true|1)(?!\d)|"fora"\s*:\s*\[[^\]]/.test(text)) return;
+    if (kind === 'campo' && !/"(?:mobs|fora|centro)"\s*:/.test(text)) return;
     if (kind === 'estado' && !/"(?:huntSlug|noCentro|casa|boss|safari|mistico|activeId|pkMud|pkFora|pokemons|gold|orbs|diamonds|nick|xp|xpProximo|balls|items)"\s*:/.test(text)
       && (!pendingScores.size || !text.includes('"pokemons"'))) return;
     let packet;
@@ -564,6 +650,9 @@
       const state = packet.estado;
       identify(state?.nick, state?.level);
       if (trainer) report('connected', {name: trainer.name});
+      salesSync = undefined;
+      salesQueued = false;
+      setTimeout(() => requestSales(), 0);
       publishBalances(state, true);
       updateUltraStats(state, true);
       activeId = undefined;
@@ -586,11 +675,14 @@
       }
       position = {};
       sightings.clear();
+      fieldMobs.clear();
       pendingScores.clear();
       updatePosition(state);
       publishContext();
       report('catch', {running: document.documentElement.hasAttribute('data-idledeck-catching')});
       if (ultraRequested) setTimeout(activateUltra, 0);
+    } else if (kind === 'market') {
+      receiveSales(packet);
     } else if (kind === 'estado') {
       identify(packet.estado?.nick ?? trainer?.name, packet.estado?.level ?? trainer?.level);
       publishBalances(packet.estado);
@@ -604,37 +696,50 @@
           boss: null, safari: null, mistico: null});
         return;
       }
-      for (const slot of packet.fora ?? []) sightings.delete(slot);
+      if (kind === 'campo.init') {
+        fieldMobs.clear();
+        if (position.noCentro) updatePosition({noCentro: false});
+      }
       for (const mob of packet.mobs ?? []) {
-        if (!mob.n || !mob.nv || mob.tr || mob.dn || mob.bn || mob.ti != null) continue;
-        if (needsEncounterDetails && String(mob.s) === String(encounter.slot)
-          && (!encounter.pokemon || clean(mob.n) === encounter.pokemon)) {
-          trackEncounter(mob.n, mob.nv, mob.s);
+        if (mob.s == null) continue;
+        const current = updateFieldMob(mob.s, mob);
+        if (current?.n && needsEncounterDetails && String(mob.s) === String(encounter?.slot)
+          && (!encounter.pokemon || clean(current.n) === encounter.pokemon)) {
+          trackEncounter(current.n, current.nv, mob.s);
         }
-        if (mob.sh) seen(mob.s, mob.n, mob.nv);
+      }
+      for (const slot of packet.fora ?? []) {
+        fieldMobs.delete(String(slot));
+        sightings.delete(String(slot));
       }
     } else {
       for (const item of packet.ev ?? []) {
-        if (item.k === 'hunt') {
+        if (item.k === 'marketVendido') {
+          requestSales();
+        } else if (item.k === 'hunt') {
           const slug = item.slug ?? item.huntSlug;
           const byName = [...hunts].filter(([, hunt]) => hunt.nome === item.nome);
           const next = slug ?? (byName.length === 1 ? byName[0][0] : undefined);
-          if (next) updatePosition({huntSlug: next, noCentro: false, casa: null, boss: null, safari: null, mistico: null});
+          updatePosition({huntSlug: next, noCentro: false, casa: null, boss: null, safari: null, mistico: null});
         } else if (item.k === 'levelup' && item.quem === 'treinador') {
           identify(trainer?.name, item.level);
         } else if (item.k === 'capturado') {
+          if (item.pokemon?.shiny) battleMob(item, item.pokemon);
           if (item.levelSelvagem) trackEncounter(item.pokemon?.nome, item.levelSelvagem, item.slot);
           capture(item);
         } else if (item.k === 'morte') {
-          if (item.quem === 'selvagem') trackEncounter(item.nome, item.level ?? item.nivel ?? item.nv, item.slot);
+          if (item.quem === 'selvagem') {
+            battleMob(item);
+            trackEncounter(item.nome, item.level ?? item.nivel ?? item.nv, item.slot);
+          }
           rareDrops(item);
         } else if (item.k === 'fugiu') {
+          battleMob(item);
           trackEncounter(item.nome, item.level ?? item.nivel ?? item.nv, item.slot);
         } else if (item.k === 'spawn' || item.k === 'bola') {
           if (item.quem === 'jogador' || item.quem === 'treinador') continue;
-          const level = item.level ?? item.nivel ?? item.nv;
-          trackEncounter(item.nome, level, item.slot);
-          if (item.shiny) seen(item.slot, item.nome, level);
+          const mob = battleMob(item);
+          if (mob?.n || item.slot != null) trackEncounter(mob?.n, mob?.nv, item.slot);
         }
       }
     }
@@ -648,6 +753,8 @@
         socket.addEventListener('message', event => { if (gameSocket === socket) receive(event); });
         socket.addEventListener('close', () => {
           if (gameSocket !== socket || !trainer) return;
+          salesSync = undefined;
+          salesQueued = false;
           trainer = encounter = undefined;
           wallet = matchupCatalog = matchupRequest = matchupSignature = activeId = undefined;
           team.clear();
@@ -659,6 +766,7 @@
           clearTimeout(combatTimer);
           combatTimer = undefined;
           sightings.clear();
+          fieldMobs.clear();
           pendingScores.clear();
           scheduleUltra();
           report('disconnected', {});

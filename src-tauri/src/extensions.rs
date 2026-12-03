@@ -43,7 +43,7 @@ fn run_rotom_installer(root: &Path, check: bool) -> Result<(), String> {
     if output.status.success() && rotom_installed(root) {
         Ok(())
     } else {
-        Err(format!("Falha ao instalar Rotom Sniper pela Chrome Web Store. {}", String::from_utf8_lossy(&output.stderr).trim()))
+        Err(format!("Falha ao instalar PokeSniper pela Chrome Web Store. {}", String::from_utf8_lossy(&output.stderr).trim()))
     }
 }
 
@@ -88,7 +88,7 @@ pub fn packages(root: &Path, hunt: bool, rotom: bool) -> Result<[Package; 2], St
         }
     }
     if rotom && !rotom_installed(root) {
-        return Err("Instale o Rotom Sniper nas configurações desta conta.".into());
+        return Err("Instale o PokeSniper nas configurações desta conta.".into());
     }
     Ok([
         Package { name: HUNT, enabled: hunt, path: hunt_folder },
@@ -183,7 +183,8 @@ pub fn configure(game: &Webview, packages: [Package; 2], name: Option<String>) -
                 found |= same;
             }
             if package.enabled && !found {
-                add(&profile, &package.path).map_err(|error| format!("{}: {error}", package.name))?;
+                let label = if package.name == HUNT { "DexHunt" } else { "PokeSniper" };
+                add(&profile, &package.path).map_err(|error| format!("{label}: {error}"))?;
             }
         }
         Ok(())
@@ -208,7 +209,7 @@ pub fn open_rotom(
         installed(&profile)?.into_iter().find_map(|(name, extension)| {
             (name.starts_with(ROTOM) && extension_id(&extension).ok().as_deref() == Some(ROTOM_ID))
                 .then(|| ROTOM_ID.to_owned())
-        }).ok_or_else(|| "O Rotom Sniper ainda não está disponível nesta conta.".into())
+        }).ok_or_else(|| "O PokeSniper ainda não está disponível nesta conta.".into())
     })?;
     if id.len() != 32 || !id.bytes().all(|letter| (b'a'..=b'p').contains(&letter)) {
         return Err("Identificador de extensão inválido.".into());

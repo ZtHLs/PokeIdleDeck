@@ -15,6 +15,9 @@ const systemClear = get('system-clear');
 const logConfirm = get('log-confirm');
 const logConfirmMessage = get('log-confirm-message');
 const activityLog = get('activity-log');
+const salesLog = get('sales-log');
+const salesFilter = get('sales-filter');
+const salesRefresh = get('sales-refresh');
 const systemLog = get('system-log');
 const systemFilter = get('system-filter');
 const connectionStatus = get('connection-status');
@@ -32,6 +35,7 @@ let pendingSystemUpdates;
 let clock;
 
 const discordActivity = get('discord-activity');
+events.listen('deck-presence-error', ({payload}) => notice(payload, true));
 discordActivity.disabled = true;
 invoke('discord_activity').then(enabled => {
   discordActivity.checked = enabled;
@@ -170,12 +174,12 @@ function renderExtensionStatus() {
   current.accounts.forEach((account, index) => {
     if (!current.active[index]) return;
     const extensions = [];
-    if (account.hunt) extensions.push(current.sessions[index].catch_running ? 'PokéCatch em execução' : 'PokéCatch habilitado');
+    if (account.hunt) extensions.push(current.sessions[index].catch_running ? 'DexHunt em execução' : 'DexHunt habilitado');
     if (account.rotom) {
       const running = current.sessions[index].rotom_running;
-      extensions.push(running === true ? 'Rotom Sniper em execução'
-        : running === false ? 'Rotom Sniper em pausa'
-        : current.rotom_open[index] ? 'Rotom Sniper com painel aberto' : 'Rotom Sniper habilitado');
+      extensions.push(running === true ? 'PokeSniper em execução'
+        : running === false ? 'PokeSniper em pausa'
+        : current.rotom_open[index] ? 'PokeSniper com painel aberto' : 'PokeSniper habilitado');
     }
     const trainer = current.trainers[index];
     if (extensions.length) entries.push('Conta ' + (index + 1) + (trainer ? ' · ' + trainer.name : '')
@@ -272,19 +276,23 @@ function renderSystemLog() {
   updateSessionTimes();
 }
 
+function renderAccountFilter(select, hasEntries) {
+  const filter = select.value;
+  select.replaceChildren(new Option('Todas as contas', ''));
+  current.active.forEach((open, index) => {
+    if (open || hasEntries(index)) {
+      const trainer = current.trainers[index];
+      select.add(new Option('Conta ' + (index + 1) + (trainer ? ' · ' + trainer.name : ''), String(index)));
+    }
+  });
+  select.value = [...select.options].some(option => option.value === filter) ? filter : '';
+  select.disabled = select.options.length === 1;
+}
+
 function renderJournal() {
   if (document.hidden || activityLog.hidden) return;
   journalClear.disabled = !current.journal.length;
-  const filter = journalFilter.value;
-  journalFilter.replaceChildren(new Option('Todas as contas', ''));
-  current.active.forEach((open, index) => {
-    if (open || current.journal.some(item => item.account === index)) {
-      const trainer = current.trainers[index];
-      journalFilter.add(new Option('Conta ' + (index + 1) + (trainer ? ' · ' + trainer.name : ''), String(index)));
-    }
-  });
-  journalFilter.value = [...journalFilter.options].some(option => option.value === filter) ? filter : '';
-  journalFilter.disabled = journalFilter.options.length === 1;
+  renderAccountFilter(journalFilter, index => current.journal.some(item => item.account === index));
   const selected = journalFilter.value;
   const visible = current.journal.filter(item => selected === '' || item.account === Number(selected))
     .sort((left, right) => right.timestamp - left.timestamp);
@@ -326,6 +334,40 @@ function renderJournal() {
     fragment.append(line);
   }
   journal.append(fragment);
+}
+
+function renderSales() {
+  if (document.hidden || salesLog.hidden) return;
+  renderAccountFilter(salesFilter, index => current.sales[index].length > 0);
+  const selected = salesFilter.value;
+  const matchesAccount = index => selected === '' || index === Number(selected);
+  salesRefresh.disabled = !current.trainers.some((trainer, index) => trainer && matchesAccount(index));
+  const sales = current.sales.flatMap((items, account) => matchesAccount(account)
+    ? items.map(item => ({...item, account})) : []).sort((a, b) => b.timestamp - a.timestamp);
+  const rows = sales.map(item => {
+    const row = document.createElement('li');
+    row.dataset.slot = item.account;
+    const heading = document.createElement('div');
+    heading.className = 'journal-entry';
+    const title = document.createElement('strong');
+    title.textContent = [item.shiny && 'Shiny', item.item, item.level == null ? '' : 'NV ' + item.level.toLocaleString('pt-BR')].filter(Boolean).join(' · ');
+    const when = new Date(item.timestamp);
+    const timestamp = document.createElement('time');
+    timestamp.dateTime = when.toISOString();
+    timestamp.textContent = date.format(when) + ' · ' + time.format(when);
+    heading.append(title, timestamp);
+    const details = document.createElement('small');
+    details.textContent = item.price.toLocaleString('pt-BR') + (item.currency === 'gems' ? ' Gemas' : ' Coins')
+      + ' · Conta ' + (item.account + 1) + ' · ' + item.trainer;
+    row.append(heading, details);
+    return row;
+  });
+  if (!rows.length) {
+    const empty = document.createElement('li');
+    empty.textContent = 'Nenhuma venda sincronizada para a seleção.';
+    rows.push(empty);
+  }
+  get('sales-history').replaceChildren(...rows);
 }
 
 function render() {
@@ -391,10 +433,11 @@ function render() {
     navigation.append(tab);
   }
   if (!logs.hidden) {
-    if (systemLog.hidden) {
+    if (!activityLog.hidden) {
       renderExtensionStatus();
       renderJournal();
-    } else renderSystemLog();
+    } else if (!salesLog.hidden) renderSales();
+    else renderSystemLog();
   }
   syncSessionClock();
 }
@@ -451,20 +494,32 @@ actions.addEventListener('click', event => {
   if (tool) run(() => invoke('account_tool', {tool}));
 });
 journalFilter.addEventListener('change', () => { if (current) renderJournal(); });
-for (const system of [false, true]) {
-  get(system ? 'system-tab' : 'activity-tab').addEventListener('click', () => {
-    activityLog.hidden = system;
-    systemLog.hidden = !system;
-    get('activity-tab').setAttribute('aria-pressed', String(!system));
-    get('system-tab').setAttribute('aria-pressed', String(system));
-    if (system) renderSystemLog();
-    else {
-      renderExtensionStatus();
-      renderJournal();
+const logTabs = [
+  [get('activity-tab'), activityLog, () => { renderExtensionStatus(); renderJournal(); }],
+  [get('sales-tab'), salesLog, renderSales],
+  [get('system-tab'), systemLog, renderSystemLog],
+];
+for (const [tab, , redraw] of logTabs) {
+  tab.addEventListener('click', () => {
+    if (!current) return;
+    for (const [button, panel] of logTabs) {
+      panel.hidden = button !== tab;
+      button.setAttribute('aria-pressed', String(button === tab));
     }
+    redraw();
     syncSessionClock();
   });
 }
+salesFilter.addEventListener('change', renderSales);
+salesRefresh.addEventListener('click', async () => {
+  const index = salesFilter.value === '' ? null : Number(salesFilter.value);
+  try {
+    const requested = await invoke('refresh_sales', {index});
+    notice(requested ? 'Consulta de vendas enviada.' : 'Abra uma conta conectada para consultar as vendas.', !requested);
+  } catch (error) {
+    notice(String(error), true);
+  }
+});
 systemFilter.addEventListener('change', renderSystemLog);
 function confirmClearLog(command, message) {
   if (busy) return;
@@ -498,6 +553,7 @@ events.listen('deck-trainer', ({payload: [index, trainer]}) => {
   if (!logs.hidden) {
     renderExtensionStatus();
     renderJournal();
+    renderSales();
   }
 });
 events.listen('deck-session', ({payload: [index, session]}) => {
@@ -511,6 +567,11 @@ events.listen('deck-log', ({payload}) => {
   if (!current) return;
   current.journal = [payload, ...current.journal].slice(0, 120);
   if (!logs.hidden) renderJournal();
+});
+events.listen('deck-sales', ({payload: [index, sales]}) => {
+  if (!current) return;
+  current.sales[index] = sales;
+  if (!logs.hidden) renderSales();
 });
 function applySystemUpdate([index, connection, entry, generation]) {
   if (!current || generation !== current.system_log_generation) return;
@@ -532,7 +593,10 @@ events.listen('deck-tray', ({payload}) => {
   syncSessionClock();
 });
 document.addEventListener('visibilitychange', () => {
-  if (current && !logs.hidden && !document.hidden) renderJournal();
+  if (current && !logs.hidden && !document.hidden) {
+    renderJournal();
+    renderSales();
+  }
   syncSessionClock();
 });
 run(() => invoke('get_deck'));

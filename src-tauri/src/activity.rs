@@ -5,6 +5,7 @@ use webview2_com::{CoTaskMemPWSTR, WebMessageReceivedEventHandler};
 use windows_core::PWSTR;
 
 const LIMIT: usize = 120;
+const SALES_LIMIT: usize = 120;
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Trainer {
@@ -99,6 +100,54 @@ pub struct Entry {
     timestamp: u64,
 }
 
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Currency { Coins, Gems }
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+struct Sale {
+    id: Option<String>,
+    item: String,
+    level: Option<u32>,
+    shiny: bool,
+    price: u64,
+    currency: Currency,
+    timestamp: u64,
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SaleEntry {
+    trainer: String,
+    #[serde(flatten)]
+    sale: Sale,
+}
+
+pub fn load_sales(app: &AppHandle) -> [Vec<SaleEntry>; super::COUNT] {
+    let path = match super::data_root(app) {
+        Ok(root) => root.join("market-sales.json"),
+        Err(_) => return Default::default(),
+    };
+    if !fs::metadata(&path).is_ok_and(|info| info.len() <= 1024 * 1024) { return Default::default(); }
+    let mut sales: [Vec<SaleEntry>; super::COUNT] = fs::read(path).ok()
+        .and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default();
+    for account in &mut sales { account.truncate(SALES_LIMIT); }
+    sales
+}
+
+pub fn save_sales(app: &AppHandle) {
+    let result = (|| -> Result<(), String> {
+        let state = app.state::<Mutex<super::Deck>>();
+        let deck = state.lock().map_err(super::message)?;
+        if deck.sales.iter().all(Vec::is_empty) { return Ok(()); }
+        let root = super::data_root(app)?;
+        fs::create_dir_all(&root).map_err(super::message)?;
+        let pending = root.join("market-sales.tmp");
+        fs::write(&pending, serde_json::to_vec(&deck.sales).map_err(super::message)?).map_err(super::message)?;
+        fs::rename(pending, root.join("market-sales.json")).map_err(super::message)
+    })();
+    if let Err(error) = result { eprintln!("PokeIdleDECK: {error}"); }
+}
+
 pub fn load_journal(app: &AppHandle) -> VecDeque<Entry> {
     let Ok(root) = super::data_root(app) else { return VecDeque::new(); };
     let path = root.join("journal.json");
@@ -144,8 +193,9 @@ enum Report {
     Catch { running: bool },
     Balances { balances: Balances },
     Rotom { running: bool },
+    Sales { trainer: String, rows: Vec<Sale> },
     Event {
-        event: EventKind, pokemon: Option<String>, level: Option<u32>,
+        event: EventKind, trainer: Option<Trainer>, pokemon: Option<String>, level: Option<u32>,
         hunt: Option<String>, map: Option<String>, score: Option<f64>,
         item: Option<String>, quantity: Option<u32>, timestamp: Option<u64>,
     },
@@ -263,9 +313,35 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             drop(deck);
             notify(app, "deck-session", (account, session));
         }
-        Report::Event { event, pokemon, level, hunt, map, score, item, quantity, timestamp } => {
-            if event.excluded_from_journal(map.as_deref())
-                || event.excluded_from_journal(deck.sessions[account].map.as_deref()) { return; }
+        Report::Sales { trainer, rows } => {
+            if deck.trainers[account].as_ref().map(|player| player.name.as_str()) != Some(trainer.as_str()) { return; }
+            let now = super::system_log::now();
+            let sales = &mut deck.sales[account];
+            let mut changed = false;
+            for sale in rows.into_iter().take(SALES_LIMIT) {
+                if sale.price == 0 || sale.price > 9_007_199_254_740_991 || sale.timestamp == 0
+                    || sale.timestamp > now + 300_000 || sale.item.trim().is_empty() || sale.item.len() > 384 { continue; }
+                let existing = sales.iter().position(|entry| entry.trainer == trainer && match &sale.id {
+                    Some(id) => entry.sale.id.as_ref() == Some(id) && entry.sale.timestamp == sale.timestamp,
+                    None => entry.sale == sale,
+                });
+                let entry = SaleEntry { trainer: trainer.clone(), sale };
+                if let Some(index) = existing {
+                    if sales[index] == entry { continue; }
+                    sales[index] = entry;
+                } else { sales.push(entry); }
+                changed = true;
+            }
+            if changed {
+                sales.sort_by_key(|entry| std::cmp::Reverse(entry.sale.timestamp));
+                sales.truncate(SALES_LIMIT);
+                let update = sales.clone();
+                drop(deck);
+                notify(app, "deck-sales", (account, update));
+            }
+        }
+        Report::Event { event, trainer, pokemon, level, hunt, map, score, item, quantity, timestamp } => {
+            if event.excluded_from_journal(map.as_deref().or(deck.sessions[account].map.as_deref())) { return; }
             let pokemon = short(pokemon);
             let item = short(item);
             let score = score.filter(|score| score.is_finite() && (0.0..=10.0).contains(score));
@@ -275,7 +351,9 @@ fn report(app: &AppHandle, account: usize, report: Report) {
                 EventKind::ShinySeen | EventKind::ShinyCaptured if pokemon.is_none() => return,
                 _ => {}
             }
-            let Some(trainer) = deck.trainers[account].clone() else { return; };
+            let trainer = trainer.filter(|trainer| trainer.level > 0 && !trainer.name.trim().is_empty()
+                && trainer.name.len() <= 96).or_else(|| deck.trainers[account].clone());
+            let Some(trainer) = trainer else { return; };
             let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
             let timestamp = timestamp.filter(|time| (now.saturating_sub(60_000)..=now).contains(time)).unwrap_or(now);
             let entry = Entry {
@@ -319,7 +397,7 @@ fn listen_source(app: &AppHandle, view: &Webview, account: usize, cockpit: Optio
                 return Ok(());
             }
             let Some(raw) = raw.strip_prefix("idledeck:") else { return Ok(()); };
-            if raw.len() <= 1024 {
+            if raw.len() <= 1024 || (raw.len() <= 65_536 && raw.starts_with("{\"kind\":\"sales\",")) {
                 if let Ok(update) = serde_json::from_str(raw) {
                     if matches!(update, Report::Rotom { .. }) == cockpit.is_some() { report(&app, account, update); }
                 }

@@ -13,7 +13,6 @@
 body { margin: 0; }
 header { padding: 10px 22px 4px; border-bottom: 1px solid #34405a; background: #172031; }
 .brand { display: flex; align-items: center; gap: 11px; }
-.mark { display: block; }
 h1 { display: flex; align-items: center; margin: 0; font-size: 27px; font-weight: 790; letter-spacing: -.035em; }
 .brand-name { color: #f5f8ff; }
 .brand-deck { margin-left: 2px; color: #70c7ff; }
@@ -56,7 +55,25 @@ h2 { margin: 0; font-size: 23px; letter-spacing: -.025em; }
 form { min-width: 0; padding: 13px; border: 1px solid var(--border); border-top: 3px solid var(--accent); border-radius: 11px; background: #192438; }
 .card-title { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; padding: 9px; border-radius: 7px; background: var(--tint); }
 .card-title div { min-width: 0; }
-.card-mark { width: 24px; height: 24px; flex: none; background: url(pokebola.png) center / contain no-repeat; }
+.card-mark {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border: 2px solid var(--tint);
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--accent);
+  background: linear-gradient(var(--accent) 0 44%, var(--tint) 44% 56%, #f1f4ff 56%);
+}
+.card-mark::after {
+  content: '';
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--tint);
+  border-radius: 50%;
+  background: #f1f4ff;
+}
 h3 { margin: 0; font-size: 15px; }
 .session-state { margin-left: auto; padding: 3px 6px; border-radius: 6px; color: #c4cada; background: #1a2435; white-space: nowrap; font-size: 11px; }
 .session-state[data-active="true"] { color: #a3e8c4; background: #1b3c33; }
@@ -94,7 +111,6 @@ input[type="checkbox"] { accent-color: var(--accent); }
 @media (min-width: 1080px) {
   header { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; gap: 4px 18px; padding: 6px 16px; }
   .brand { gap: 7px; }
-  .mark { width: 28px; height: 28px; }
   h1 { font-size: 21px; }
   .mode { margin-left: 0; }
   nav, .actions, #status { margin: 0; }
