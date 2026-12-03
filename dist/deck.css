@@ -77,6 +77,28 @@ h2 { margin: 0; font-size: 23px; letter-spacing: -.025em; }
 .market-sell { color: var(--green); }
 .market-wait { color: var(--gold); }
 .market-neutral { color: var(--muted); }
+
+.market-item-label { display: flex; align-items: center; gap: 6px; }
+.market-item-label img { width: 22px; height: 22px; flex: none; object-fit: contain; image-rendering: pixelated; }
+.market-pokemon-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.market-pokemon-picker input, .market-pokemon-picker select { min-width: 0; max-width: 100%; }
+.market-pokemon-picker select { flex: 1 1 190px; }
+#pokemon-market-status, #pokemon-market-meta, #pokemon-market-comparison-note { color: var(--muted); font-size: 12px; margin: 6px 0; }
+.pokemon-market-card, .pokemon-market-price { border: 1px solid var(--border); border-radius: 8px; background: #151e30; padding: 7px 10px; }
+.pokemon-market-card { display: flex; align-items: center; gap: 8px; }
+.pokemon-market-card img { object-fit: contain; image-rendering: pixelated; flex: none; }
+#pokemon-market-meta { margin: 3px 0 0; }
+#pokemon-market-prices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr)); gap: 7px; margin: 7px 0; }
+.pokemon-market-price h3 { margin: 0; font-size: 13px; }
+.pokemon-market-price p { margin: 4px 0; font-size: 12px; color: var(--muted); }
+.pokemon-market-price strong { color: var(--green); font-size: 17px; font-variant-numeric: tabular-nums; }
+.pokemon-market-price button { margin: 3px 0 0; }
+#pokemon-market-comparables summary { cursor: pointer; font-size: 13px; padding: 4px 0; }
+#pokemon-market-currency { margin-bottom: 5px; }
+.pokemon-market-table { max-height: 240px; }
+.pokemon-market-table :is(th,td):first-child { width: auto; white-space: nowrap; }
+.pokemon-market-table :is(th,td):last-child { text-align: right; white-space: nowrap; }
+
 #accounts { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 13px; }
 [data-slot="0"] { --accent: #71c6ff; --tint: #203b54; }
 [data-slot="1"] { --accent: #8de1ae; --tint: #213e39; }

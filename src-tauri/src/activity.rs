@@ -389,7 +389,7 @@ fn report(app: &AppHandle, account: usize, report: Report) {
                 Currency::Gems => "Gemas",
             };
             let detail = match price.filter(|price| (1..=9_007_199_254_740_991).contains(price)) {
-                Some(price) => format!("{item} · {price} {currency}"),
+                Some(price) => format!("Valor recebido: {price} {currency} · {item}"),
                 None => item,
             };
             let toast = super::activity_toast::Toast {
@@ -493,6 +493,14 @@ fn listen_source(app: &AppHandle, view: &Webview, account: usize, cockpit: Optio
                 return Ok(());
             }
             let Some(raw) = raw.strip_prefix("idledeck:") else { return Ok(()); };
+            if raw.starts_with("{\"kind\":\"pokemon_market\",") {
+                if cockpit.is_none() && raw.len() <= 1_048_576 {
+                    if let Ok(reply) = serde_json::from_str::<serde_json::Value>(raw) {
+                        notify(&app, "deck-pokemon-market", (account, reply));
+                    }
+                }
+                return Ok(());
+            }
             if raw.starts_with("{\"kind\":\"market_quotes\",") {
                 if cockpit.is_none() && raw.len() <= 131_072 {
                     if let Ok(reply) = serde_json::from_str::<serde_json::Value>(raw) {

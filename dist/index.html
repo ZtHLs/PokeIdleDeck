@@ -41,6 +41,10 @@
         <option value="">Selecionar conta</option>
       </select>
       <button type="button" id="market-refresh" disabled>Atualizar</button>
+      <select id="market-mode" aria-label="Seção do Mercado">
+        <option value="items">Itens</option>
+        <option value="pokemon">Precificar Pokémon</option>
+      </select>
       <select id="market-currency" aria-label="Moeda">
         <option value="gold">Coins</option>
         <option value="orb">Gemas</option>
@@ -60,6 +64,34 @@
         <tbody id="market-rows"></tbody>
       </table>
     </div>
+    <section id="market-pokemon" aria-label="Precificar Pokémon" hidden>
+      <div class="market-pokemon-picker">
+        <input type="search" id="pokemon-market-search" aria-label="Buscar Pokémon" placeholder="Nome, apelido ou #ID">
+        <select id="pokemon-market-picker" aria-label="Pokémon da Coleção ou Equipe" disabled></select>
+        <button type="button" id="pokemon-market-price" disabled>Precificar</button>
+      </div>
+      <p id="pokemon-market-status" role="status"></p>
+      <div id="pokemon-market-result" hidden>
+        <div id="pokemon-market-card" class="pokemon-market-card">
+          <img id="pokemon-market-image" src="pokebola.png" width="54" height="54" alt="">
+          <div><strong id="pokemon-market-name"></strong><div id="pokemon-market-meta"></div></div>
+        </div>
+        <div id="pokemon-market-prices"></div>
+        <details id="pokemon-market-comparables" hidden>
+          <summary>Vendas comparáveis</summary>
+          <select id="pokemon-market-currency" aria-label="Moeda das vendas comparáveis">
+            <option value="orb">Gemas</option><option value="gold">Coins</option>
+          </select>
+          <div class="market-table pokemon-market-table">
+            <table aria-label="Vendas usadas para estimar o preço">
+              <thead><tr><th>Data</th><th>Nível</th><th>Potência</th><th>Nota</th><th>Qualidade</th><th>IV</th><th>Preço vendido</th><th>Preço ajustado</th></tr></thead>
+              <tbody id="pokemon-market-rows"></tbody>
+            </table>
+          </div>
+          <p id="pokemon-market-comparison-note"></p>
+        </details>
+      </div>
+    </section>
   </main>
   <main id="logs" hidden>
     <div class="page-heading">

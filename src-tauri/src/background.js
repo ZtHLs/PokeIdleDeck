@@ -38,6 +38,13 @@
   let inventoryLocks;
   let marketCatalog;
   let marketQuoteQuery;
+  let pokemonMarketQuery;
+  let pokemonMarketReady = false;
+  let collectionIds = new Set();
+  let itemIcons = new Map();
+  let shinyLooks;
+  let shinyLooksOutland;
+  const ownedPokemon = new Map();
   let lastCombat = 0;
   let combatTimer;
   let contextSignature;
@@ -128,11 +135,11 @@
     for (const [id, entry] of full) {
       scoring.set(Number(id), {
         pokeId: entry.pokeId, name: entry.name, notaAncestrais: entry.notaAncestrais,
-        type1: entry.type1, type2: entry.type2,
+        type1: entry.type1, type2: entry.type2, looktype: entry.looktype,
         ...Object.fromEntries(baseStats.map(stat => [stat, entry[stat]])),
       });
     }
-    return {scoring, notaDePokemon: note.notaDePokemon};
+    return {scoring, notaDePokemon: note.notaDePokemon, pokemonSoEmGemas: note.pokemonSoEmGemas};
   }
 
   function getScoreCatalog() {
@@ -658,6 +665,211 @@
     },
   });
 
+  function gameIcon(path) {
+    if (typeof path !== 'string') return;
+    const relative = path.startsWith('/') ? path : '/assets/' + path;
+    if (/^\/(?:assets|img)\/(?:[\w%.-]+\/)*[\w%.-]+\.(?:png|webp|gif|jpe?g|svg)$/i.test(relative)
+      && !relative.split('/').some(part => part === '.' || part === '..')) return relative;
+  }
+
+  function updateOwnedPokemon(state) {
+    if (!state) return;
+    if (state.cheio || Array.isArray(state.pokemons)) ownedPokemon.clear();
+    if (Array.isArray(state.automation?.pokemonTravado)) {
+      collectionIds = new Set(state.automation.pokemonTravado.map(Number));
+    } else if (state.cheio || Object.hasOwn(state, 'automation')) {
+      collectionIds.clear();
+    }
+    for (const pokemon of state.pokemons ?? state.pkMud ?? []) {
+      const id = number(pokemon?.id);
+      if (!id) continue;
+      const previous = ownedPokemon.get(id) ?? {};
+      for (const field of ['id', 'speciesId', 'nome', 'apelido', 'level', 'slot', 'shiny',
+        'potencia', 'quality', 'qualidade', 'ivs', 'iv', 'ivTotal', 'nota', 'refino', 'refinoTotal',
+        'tmAoe', 'tm_aoe', 'tmElemental', 'tm_elemental', 'looktype', 'lookShiny']) {
+        if (Object.hasOwn(pokemon, field)) previous[field] = pokemon[field];
+      }
+      ownedPokemon.set(id, previous);
+    }
+    for (const id of state.pkFora ?? []) ownedPokemon.delete(Number(id));
+  }
+
+  function pokemonLocation(pokemon) {
+    if (pokemon.slot != null || Number(pokemon.id) === Number(activeId)) return 'Equipe';
+    if (collectionIds.has(Number(pokemon.id))) return 'Coleção';
+  }
+
+  function pokemonProfile(pokemon, catalog) {
+    const speciesId = number(pokemon.speciesId);
+    const species = catalog?.scoring.get(speciesId);
+    const bounded = (value, min, max) => {
+      const parsed = Number(String(value ?? '').replace(',', '.'));
+      if (value != null && value !== '' && Number.isFinite(parsed) && parsed >= min && parsed <= max) return parsed;
+    };
+    const iv = pokemon.iv ?? pokemon.ivTotal ?? (pokemon.ivs && Object.values(pokemon.ivs)
+      .reduce((sum, value) => sum + (Number(value) || 0), 0));
+    let score = scoreOf(pokemon);
+    if (score == null && species) {
+      try { score = scoreOf({nota: catalog.notaDePokemon(pokemon, species)}); } catch {}
+    }
+    return {
+      id: number(pokemon.id), speciesId, level: number(pokemon.level ?? pokemon.nivel),
+      name: clean(pokemon.nome ?? species?.nome ?? species?.name), nickname: clean(pokemon.apelido),
+      shiny: Boolean(pokemon.shiny), power: bounded(pokemon.potencia, 1, 5),
+      quality: bounded(pokemon.quality ?? pokemon.qualidade, 0.1, 4),
+      iv: bounded(iv, 0, 192), score, refinement: bounded(pokemon.refinoTotal ?? pokemon.refino, 0, 100),
+      aoe: Boolean(pokemon.tmAoe ?? pokemon.tm_aoe), zMove: Boolean(pokemon.tmElemental ?? pokemon.tm_elemental),
+    };
+  }
+
+  async function pokemonPortrait(pokemon, catalog) {
+    const speciesId = Number(pokemon.speciesId);
+    const species = catalog?.scoring.get(speciesId);
+    const base = pokemon.looktype ?? species?.looktype;
+    const look = number(pokemon.shiny
+      ? shinyLooksOutland?.[speciesId] ?? shinyLooks?.[speciesId] ?? pokemon.lookShiny ?? base : base);
+    if (!look) return;
+    try {
+      const {carregarOutfit, quadrosDe} = await import('/sprites.mjs');
+      const sprite = await carregarOutfit(look);
+      const frame = sprite && quadrosDe(sprite, 3)?.[0];
+      const page = frame && sprite.imagens?.[frame.pagina];
+      if (!page || !frame.w || !frame.h) return;
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 56;
+      const context = canvas.getContext('2d');
+      const scale = Math.min(1, 56 / frame.w, 56 / frame.h);
+      const width = Math.max(1, Math.round(frame.w * scale));
+      const height = Math.max(1, Math.round(frame.h * scale));
+      context.imageSmoothingEnabled = false;
+      context.drawImage(page, frame.x, frame.y, frame.w, frame.h, (56 - width) >> 1, (56 - height) >> 1, width, height);
+      return canvas.toDataURL('image/png');
+    } catch {}
+  }
+
+  const pokemonMarketDay = 86_400_000;
+  const comparableName = name => name?.normalize('NFD').replace(/\p{Diacritic}/gu, '').trim().toLowerCase();
+
+  function sendPokemonMarketPage(query, currency, page) {
+    const seq = ++marketSequence;
+    query.pending.set(seq, {currency, page});
+    try {
+      gameSocket.send(JSON.stringify({
+        t: 'market.historicoGlobal', seq, pagina: page, tipo: 'pokemon', moeda: currency,
+        busca: query.pokemon.nome, ...(query.pokemon.shiny ? {soShiny: 1} : {}),
+      }));
+    } catch {
+      query.pending.delete(seq);
+      query.failed.add(currency);
+    }
+  }
+
+  async function marketBudget(work, time) {
+    let timeout;
+    try {
+      return await Promise.race([work, new Promise(resolve => { timeout = setTimeout(resolve, time); })]);
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  async function finishPokemonMarket(query) {
+    clearTimeout(query.timeout);
+    const catalog = await marketBudget(getScoreCatalog(), 1800);
+    if (pokemonMarketQuery !== query) return;
+    const profile = pokemonProfile(query.pokemon, catalog);
+    profile.gemsOnly = Boolean(catalog?.pokemonSoEmGemas?.(query.pokemon));
+    const portrait = await marketBudget(pokemonPortrait(query.pokemon, catalog), 1200);
+    if (pokemonMarketQuery !== query) return;
+    pokemonMarketQuery = undefined;
+    const sales = query.sales.map(({ficha, ...line}) => ({...pokemonProfile(ficha, catalog), ...line}));
+    report('pokemon_market', {requestId: query.requestId, profile, portrait, sales, incomplete: [...query.failed]});
+  }
+
+  function receivePokemonMarket(packet) {
+    const query = pokemonMarketQuery;
+    const request = query?.pending?.get(packet.seq);
+    if (!request || request.page !== packet.pagina) return;
+    const {currency, page} = request;
+    query.pending.delete(packet.seq);
+    if (!Array.isArray(packet.linhas)) {
+      query.failed.add(currency);
+    } else {
+      const cutoff = Date.now() - 30 * pokemonMarketDay;
+      const current = pokemonProfile(query.pokemon);
+      for (const line of packet.linhas) {
+        const ficha = line.ficha;
+        const price = Number(line.bruto);
+        const time = Number(line.em);
+        if (line.tipo !== 'pokemon' || !ficha || ficha.leilao || Boolean(ficha.shiny) !== current.shiny
+          || (line.moeda ?? 'gold') !== currency || !Number.isSafeInteger(price) || price < 1
+          || !Number.isSafeInteger(time) || time < cutoff || time > Date.now()) continue;
+        const sale = pokemonProfile(ficha);
+        const sameSpecies = sale.speciesId && current.speciesId ? sale.speciesId === current.speciesId
+          : comparableName(sale.name) === comparableName(current.name);
+        const key = currency + '/' + String(line.id ?? [time, price, ficha.id].join('/'));
+        if (!sameSpecies || query.seen.has(key)) continue;
+        query.seen.add(key);
+        query.sales.push({ficha, currency, price, time});
+      }
+      if (packet.temMais && page < 4
+        && query.sales.filter(sale => sale.currency === currency).length < 45
+        && packet.linhas.some(line => Number(line.em) >= cutoff)) sendPokemonMarketPage(query, currency, page + 1);
+    }
+    if (!query.pending.size) void finishPokemonMarket(query);
+  }
+
+  async function sendPokemonSelection(query) {
+    const catalog = await marketBudget(getScoreCatalog(), 2400);
+    if (pokemonMarketQuery !== query) return;
+    const pokemon = [];
+    for (const entry of ownedPokemon.values()) {
+      const location = pokemonLocation(entry);
+      if (!location || !clean(entry.nome)) continue;
+      const {id, name, nickname, level, shiny, power, score} = pokemonProfile(entry, catalog);
+      pokemon.push({id, name, nickname, level, shiny, power, score, location});
+    }
+    pokemonMarketQuery = undefined;
+    report('pokemon_market', {requestId: query.requestId, pokemon});
+  }
+
+  Object.defineProperty(window, 'idleDeckPokemonMarket', {
+    value(requestId, pokemonId, cancel) {
+      if (cancel) {
+        if (pokemonMarketQuery?.requestId === requestId) {
+          clearTimeout(pokemonMarketQuery.timeout);
+          pokemonMarketQuery = undefined;
+        }
+        return true;
+      }
+      if (!pokemonMarketReady || !trainer || gameSocket?.readyState !== WebSocket.OPEN) return false;
+      clearTimeout(pokemonMarketQuery?.timeout);
+      pokemonMarketQuery = undefined;
+      if (pokemonId == null) {
+        const query = {requestId};
+        pokemonMarketQuery = query;
+        void sendPokemonSelection(query);
+        return true;
+      }
+      const pokemon = ownedPokemon.get(pokemonId);
+      if (!pokemon || !pokemonLocation(pokemon) || !clean(pokemon.nome)) {
+        report('pokemon_market', {requestId, error: 'Este Pokémon saiu da Coleção ou da Equipe. Atualize a lista.'});
+        return true;
+      }
+      void getScoreCatalog();
+      const query = {requestId, pokemon: {...pokemon}, pending: new Map(), sales: [], seen: new Set(), failed: new Set()};
+      pokemonMarketQuery = query;
+      for (const currency of ['gold', 'orb']) sendPokemonMarketPage(query, currency, 0);
+      if (!query.pending.size) void finishPokemonMarket(query);
+      else query.timeout = setTimeout(() => {
+        for (const {currency} of query.pending.values()) query.failed.add(currency);
+        query.pending.clear();
+        void finishPokemonMarket(query);
+      }, 9_000);
+      return true;
+    },
+  });
+
   function receiveMarketQuotes(packet) {
     const query = marketQuoteQuery;
     marketQuoteQuery = undefined;
@@ -686,7 +898,7 @@
       const quantity = Math.max(0, stock - locked);
       const name = clean(item.nome);
       if (quantity && name) items.push({
-        name, quantity, gold: quote(item.id, 'gold', 'minGold'), orb: quote(item.id, 'orb', 'minOrb'),
+        name, quantity, icon: gameIcon(itemIcons.get(item.id) ?? item.icon ?? item.icone), gold: quote(item.id, 'gold', 'minGold'), orb: quote(item.id, 'orb', 'minOrb'),
       });
     }
     report('market_quotes', {requestId: query.requestId, updated: Date.now(), items});
@@ -702,7 +914,8 @@
       if (!/"(?:hunt|levelup|capturado|spawn|bola|morte|fugiu|marketVendido|marketComprado(?:Lote)?)"/.test(text)) return;
     }
     if (kind === 'market' && !/"aba"\s*:\s*"historico(?:Compras)?"/.test(text)
-      && (!marketQuoteQuery || !/"aba"\s*:\s*"itens"/.test(text))) return;
+      && (!marketQuoteQuery || !/"aba"\s*:\s*"itens"/.test(text))
+      && (!pokemonMarketQuery || !/"aba"\s*:\s*"historicoGlobal"/.test(text))) return;
     const needsEncounterDetails = encounter?.slot != null && (!encounter.pokemon || encounter.level == null);
     if (kind === 'campo' && !/"(?:mobs|fora|centro)"\s*:/.test(text)) return;
     if (kind === 'estado' && !/"(?:cheio|huntSlug|noCentro|casa|boss|safari|mistico|activeId|pkMud|pkFora|pokemons|gold|orbs|diamonds|nick|xp|xpProximo|balls|items|automation)"\s*:/.test(text)
@@ -714,6 +927,15 @@
       inventory = state ? state.items ?? {} : undefined;
       inventoryLocks = state?.automation?.itensPresos;
       marketCatalog = packet.mercado?.catalogo;
+      itemIcons = new Map((packet.itensNossos ?? []).map(item => [item.id, item.icon]));
+      shinyLooks = packet.shinyLooks;
+      shinyLooksOutland = packet.shinyLooksOutland;
+      ownedPokemon.clear();
+      collectionIds.clear();
+      updateOwnedPokemon(state);
+      pokemonMarketReady = Boolean(state);
+      clearTimeout(pokemonMarketQuery?.timeout);
+      pokemonMarketQuery = undefined;
       marketQuoteQuery = undefined;
       identify(state?.nick, state?.level);
       if (trainer) report('connected', {name: trainer.name});
@@ -751,6 +973,7 @@
       if (ultraRequested) setTimeout(activateUltra, 0);
     } else if (kind === 'market') {
       if (packet.aba === 'itens') receiveMarketQuotes(packet);
+      else if (packet.aba === 'historicoGlobal') receivePokemonMarket(packet);
       else receiveMarketHistory(packet);
     } else if (kind === 'estado') {
       if (packet.estado && (packet.estado.cheio || Object.hasOwn(packet.estado, 'items'))) {
@@ -763,6 +986,7 @@
       publishBalances(packet.estado);
       updateUltraStats(packet.estado);
       updateTeam(packet.estado);
+      updateOwnedPokemon(packet.estado);
       updatePosition(packet.estado);
       resolveScores(packet.estado);
     } else if (kind === 'campo' || kind === 'campo.init') {
@@ -835,6 +1059,11 @@
       const socket = Reflect.construct(target, args, type);
       if (socket.url === 'wss://pokeidle.io/') {
         gameSocket = socket;
+        pokemonMarketReady = false;
+        clearTimeout(pokemonMarketQuery?.timeout);
+        pokemonMarketQuery = undefined;
+        ownedPokemon.clear();
+        collectionIds.clear();
         inventory = inventoryLocks = marketCatalog = marketQuoteQuery = undefined;
         socket.addEventListener('message', event => { if (gameSocket === socket) receive(event); });
         socket.addEventListener('close', () => {
@@ -842,6 +1071,13 @@
           const requestId = marketQuoteQuery?.requestId;
           inventory = inventoryLocks = marketCatalog = marketQuoteQuery = undefined;
           if (requestId != null) report('market_quotes', {requestId, error: 'A conta perdeu a conexão com o PokéIdle.'});
+          const pokemonRequestId = pokemonMarketQuery?.requestId;
+          pokemonMarketReady = false;
+          clearTimeout(pokemonMarketQuery?.timeout);
+          pokemonMarketQuery = undefined;
+          if (pokemonRequestId != null) report('pokemon_market', {requestId: pokemonRequestId, error: 'A conta perdeu a conexão com o PokéIdle.'});
+          ownedPokemon.clear();
+          collectionIds.clear();
           if (!trainer) return;
           marketSync.clear();
           trainer = encounter = undefined;

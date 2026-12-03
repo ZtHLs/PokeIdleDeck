@@ -1,3 +1,5 @@
+import {createPokemonPricing} from './pokemon-pricing.js';
+
 const maxQuoteAgeMs = 60 * 60_000;
 const number = new Intl.NumberFormat('pt-BR');
 const shortNumber = new Intl.NumberFormat('pt-BR', {notation: 'compact', maximumFractionDigits: 2});
@@ -22,12 +24,16 @@ export function assessSale(quote, updated, now = Date.now()) {
 export function createMarketPanel(get, invoke, events) {
   const account = get('market-account');
   const currency = get('market-currency');
+  const mode = get('market-mode');
   const refresh = get('market-refresh');
   const search = get('market-search');
   const status = get('market-status');
   const table = get('market-table');
   const rows = get('market-rows');
+  const pokemon = createPokemonPricing(get, invoke, events);
+  const pokemonView = get('market-pokemon');
   let active = false;
+  let trainerName;
   let sequence = 0;
   let request;
   let owned;
@@ -64,7 +70,7 @@ export function createMarketPanel(get, invoke, events) {
   }
 
   function render() {
-    if (!owned) return;
+    if (!owned || mode.value === 'pokemon') return;
     const query = searchKey(search.value.trim());
     const mode = currency.value;
     const now = Date.now();
@@ -84,7 +90,18 @@ export function createMarketPanel(get, invoke, events) {
     const fragment = document.createDocumentFragment();
     for (const {item, quote, assessment} of matches) {
       const row = document.createElement('tr');
-      row.insertCell().textContent = item.name;
+      const label = document.createElement('span');
+      label.className = 'market-item-label';
+      const icon = document.createElement('img');
+      icon.alt = '';
+      icon.loading = 'lazy';
+      const fallback = 'https://pokeidle.io/assets/site/assets/ui/menu-bolsa.png';
+      if (typeof item.icon === 'string' && /^\/(?:assets|img)\//.test(item.icon)) {
+        icon.addEventListener('error', () => { icon.src = fallback; }, {once: true});
+        icon.src = 'https://pokeidle.io' + item.icon;
+      } else icon.src = fallback;
+      label.append(icon, item.name);
+      row.insertCell().append(label);
       for (const value of [item.quantity, assessment.target, quote?.lowest, quote?.average]) {
         const cell = row.insertCell();
         cell.textContent = value == null ? '—' : shortNumber.format(value);
@@ -103,6 +120,15 @@ export function createMarketPanel(get, invoke, events) {
 
   async function load() {
     cancel();
+    const pricing = mode.value === 'pokemon';
+    pokemonView.hidden = !pricing;
+    status.hidden = currency.hidden = search.hidden = pricing;
+    if (pricing) {
+      refresh.disabled = !active || !account.value;
+      pokemon.load(active && account.value ? Number(account.value) : null);
+      return;
+    }
+    pokemon.reset();
     if (!active || !account.value) {
       refresh.disabled = true;
       status.textContent = account.options.length > 1 ? 'Selecione uma conta conectada.' : 'Entre no jogo com uma conta do Deck para consultar o inventário.';
@@ -132,6 +158,7 @@ export function createMarketPanel(get, invoke, events) {
 
   account.addEventListener('change', () => load());
   refresh.addEventListener('click', load);
+  mode.addEventListener('change', load);
   search.addEventListener('input', render);
   currency.addEventListener('change', render);
 
@@ -147,7 +174,9 @@ export function createMarketPanel(get, invoke, events) {
       account.replaceChildren(...options);
       account.value = options.some(option => option.value === previous) ? previous : '';
       account.disabled = options.length === 1;
-      if (!active || previous !== account.value || !account.value) {
+      const name = account.value ? deck.trainers[Number(account.value)]?.name : undefined;
+      if (!active || previous !== account.value || trainerName !== name) {
+        trainerName = name;
         active = true;
         load();
       }
@@ -155,7 +184,9 @@ export function createMarketPanel(get, invoke, events) {
     deactivate() {
       if (!active) return;
       active = false;
+      trainerName = undefined;
       cancel();
+      pokemon.reset();
       account.value = '';
       search.value = '';
       refresh.disabled = true;
