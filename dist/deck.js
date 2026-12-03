@@ -6,6 +6,7 @@ const navigation = get('navigation');
 const actions = get('actions');
 const settings = get('settings');
 const logs = get('logs');
+const market = get('market');
 const accounts = get('accounts');
 const status = get('status');
 const journal = get('journal');
@@ -27,9 +28,12 @@ let current;
 let page = 'settings';
 let busy = false;
 let accountSave;
+const reloadingAccounts = new Set();
 let clearLogCommand;
 let pendingSystemUpdates;
 let clock;
+let marketPanel;
+let marketModule;
 
 const discordActivity = get('discord-activity');
 events.listen('deck-presence-error', ({payload}) => notice(payload, true));
@@ -47,6 +51,23 @@ discordActivity.addEventListener('change', async () => {
     notice(String(error), true);
   } finally {
     discordActivity.disabled = false;
+  }
+});
+
+const notifications = get('activity-notifications');
+invoke('activity_notifications').then(enabled => {
+  notifications.checked = enabled;
+  notifications.disabled = false;
+}).catch(error => notice(String(error), true));
+notifications.addEventListener('change', async () => {
+  notifications.disabled = true;
+  try {
+    notifications.checked = await invoke('activity_notifications', {enabled: notifications.checked});
+  } catch (error) {
+    notifications.checked = !notifications.checked;
+    notice(String(error), true);
+  } finally {
+    notifications.disabled = false;
   }
 });
 
@@ -121,8 +142,39 @@ function openPage(name) {
   }
 }
 
+function syncMarketPanel() {
+  if (market.hidden || current.in_tray || document.hidden) {
+    marketPanel?.deactivate();
+  } else if (marketPanel) {
+    marketPanel.activate(current);
+  } else if (!marketModule) {
+    marketModule = import('./market.js').then(({createMarketPanel}) => {
+      marketPanel = createMarketPanel(get, invoke);
+      syncMarketPanel();
+    }).catch(() => {
+      marketModule = undefined;
+      get('market-status').textContent = 'Não foi possível abrir o Mercado. Troque de aba e tente novamente.';
+    });
+  }
+}
+
 function close(index) {
   run(() => invoke('close_account', {index}), {nextPage: 'settings'});
+}
+
+async function reload(index, control) {
+  if (index === null || !current.active[index] || reloadingAccounts.has(index)) return;
+  reloadingAccounts.add(index);
+  control.disabled = true;
+  try {
+    await invoke('reload_account', {index});
+    if (!busy) notice('Recarga solicitada para a conta ' + (index + 1) + '.');
+  } catch (error) {
+    notice(String(error), true);
+  } finally {
+    reloadingAccounts.delete(index);
+    control.disabled = false;
+  }
 }
 
 function accountLabel(index) {
@@ -376,6 +428,7 @@ function render() {
   actions.hidden = selected === null;
   settings.hidden = selected !== null || page !== 'settings';
   logs.hidden = selected !== null || page !== 'logs';
+  market.hidden = selected !== null || page !== 'market';
   if (selected !== null) {
     get('hunt').hidden = !current.accounts[selected].hunt;
     get('rotom').hidden = !current.accounts[selected].rotom;
@@ -417,6 +470,9 @@ function render() {
       const openButton = card.querySelector('.open');
       openButton.textContent = active[index] ? 'Mostrar conta' : 'Abrir conta';
       openButton.addEventListener('click', () => open(index));
+      const reloadButton = card.querySelector('.reload');
+      reloadButton.hidden = !active[index];
+      reloadButton.addEventListener('click', () => reload(index, reloadButton));
       const closeButton = card.querySelector('.close');
       closeButton.hidden = !active[index];
       closeButton.addEventListener('click', () => close(index));
@@ -425,13 +481,14 @@ function render() {
     renderTrainer(index);
     renderSession(index);
   });
-  for (const [key, label] of [['settings', 'Configurações'], ['logs', 'Logs']]) {
+  for (const [key, label] of [['settings', 'Configurações'], ['market', 'Mercado'], ['logs', 'Logs']]) {
     const tab = button(label, () => openPage(key));
     tab.className = 'utility ' + key + '-tab';
     tab.setAttribute('aria-current', selected === null && page === key ? 'page' : 'false');
     navigation.append(tab);
   }
   if (!logs.hidden) logTabs.find(([, panel]) => !panel.hidden)?.[2]();
+  syncMarketPanel();
   syncSessionClock();
 }
 
@@ -483,8 +540,11 @@ get('close-active').addEventListener('click', () => {
   if (current.selected !== null) close(current.selected);
 });
 actions.addEventListener('click', event => {
-  const tool = event.target.closest('[data-tool]')?.dataset.tool;
-  if (tool) run(() => invoke('account_tool', {tool}));
+  const control = event.target.closest('[data-tool]');
+  if (!control || !current) return;
+  const tool = control.dataset.tool;
+  if (tool === 'reload') reload(current.selected, control);
+  else run(() => invoke('account_tool', {tool}));
 });
 journalFilter.addEventListener('change', () => { if (current) renderJournal(); });
 const logTabs = [
@@ -544,6 +604,7 @@ logConfirm.addEventListener('close', async () => {
 events.listen('deck-trainer', ({payload: [index, trainer]}) => {
   if (!current) return;
   current.trainers[index] = trainer;
+  if (!market.hidden) syncMarketPanel();
   renderTrainer(index);
   renderSession(index);
   if (!logs.hidden) {
@@ -578,6 +639,7 @@ function applySystemUpdate([index, connection, entry, generation]) {
     current.system_log = [entry, ...current.system_log].slice(0, 200);
   }
   renderTrainer(index);
+  if (!market.hidden) syncMarketPanel();
   if (!logs.hidden && !systemLog.hidden) renderSystemLog();
 }
 events.listen('deck-system', ({payload}) => {
@@ -587,9 +649,11 @@ events.listen('deck-system', ({payload}) => {
 events.listen('deck-tray', ({payload}) => {
   if (!current) return;
   current.in_tray = payload;
+  syncMarketPanel();
   syncSessionClock();
 });
 document.addEventListener('visibilitychange', () => {
+  if (current) syncMarketPanel();
   if (current && !logs.hidden && !document.hidden) {
     renderJournal();
     renderMarketHistory('sales');

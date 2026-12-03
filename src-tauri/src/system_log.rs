@@ -29,6 +29,31 @@ pub struct Entry {
     duration_ms: Option<u64>,
 }
 
+impl Entry {
+    pub(super) fn notification(&self) -> Option<super::activity_toast::Toast> {
+        let (title, detail, positive) = match self.kind {
+            Kind::Disconnected => ("Desconexão", "A conexão com o PokéIdle caiu.".to_owned(), false),
+            Kind::Reconnected => {
+                let seconds = self.duration_ms.unwrap_or_default() / 1000;
+                let detail = if seconds == 0 { "Menos de 1 s sem conexão".to_owned() }
+                    else if seconds >= 60 { format!("{} min {} s sem conexão", seconds / 60, seconds % 60) }
+                    else { format!("{seconds} s sem conexão") };
+                ("Reconexão", detail, true)
+            }
+            _ => return None,
+        };
+        Some(super::activity_toast::Toast {
+            account: self.account,
+            title,
+            detail,
+            identity: self.trainer.clone().unwrap_or_else(|| format!("Conta {}", self.account + 1)),
+            map: None,
+            hunt: None,
+            positive,
+        })
+    }
+}
+
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }

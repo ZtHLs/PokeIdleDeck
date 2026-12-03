@@ -50,17 +50,23 @@ O login é feito diretamente no jogo em cada perfil. O Google pode bloquear a au
 
 Os cartões mostram o treinador, o mapa, a hunt e o Pokémon selvagem com o nível do encontro quando o jogo o informa. A aba **Logs** reúne shinies, drops raros da Outland e capturas com nota maior que 3,500. Avistamentos em Cerulean ficam fora do histórico. Os registros incluem data, hora local, conta, mapa, hunt e o nível quando informado pelo jogo. As capturas incluem a nota quando disponível. O filtro permite ver uma conta por vez, e o painel indica as extensões habilitadas e em execução. Até 120 registros são salvos ao encerrar o aplicativo. Use **Limpar logs** para apagar o histórico de todas as contas.
 
-Em **Logs → Sistema**, **Limpar logs** apaga o histórico de conexões de todas as contas após confirmar.
+Em **Logs → Sistema**, **Limpar logs** apaga o histórico de conexões de todas as contas após confirmar. Em **Configurações**, o botão **F5** fica ao lado de **Encerrar sessão** e recarrega a página da conta aberta em segundo plano.
 
-Novas entradas em **Logs → Atividade** aparecem por cinco segundos no canto inferior direito do monitor ativo, inclusive quando o Deck está na bandeja. Os avisos mostram o treinador e os detalhes do evento, usam a cor da conta e têm 75% de opacidade. O aplicativo em uso mantém o foco e recebe os cliques. Quando há vários avisos, o Deck mostra um de cada vez.
+Eventos de atividade, quedas de conexão, reconexões e vendas ao vivo aparecem por oito segundos no canto inferior direito do monitor ativo, inclusive quando o Deck está na bandeja. Os avisos mostram o treinador e os detalhes do evento, usam a cor da conta e têm 100% de opacidade. Clique no **×** para dispensar o aviso. Em **Logs**, desmarque **Notificações** para suspender os avisos e continuar registrando os eventos.
 
 Em **Logs → Vendas**, o Deck consulta o histórico do Mercado da Comunidade das contas conectadas e guarda até 120 vendas por conta. Cada registro mostra o item ou Pokémon, o nível quando informado, o preço em Coins ou Gemas, o treinador e o horário local da venda. Use **Atualizar vendas** para consultar novamente a conta do filtro ou todas as contas abertas.
 
 Em **Logs → Compras**, o Deck sincroniza até 120 compras do Mercado da Comunidade por conta. Você pode filtrar por conta e consultar o histórico com **Atualizar compras**. Os cards de logs usam a mesma cor da conta na barra de navegação.
 
+## Mercado
+
+Abra **Mercado** e selecione uma conta conectada. A tabela mostra apenas os itens dessa conta acompanhados pelo [Radar de Mercado](https://radar-pokeidle.github.io/itens/). Alterne entre **Coins** e **Gemas**, busque um item ou clique em **Atualizar** para consultar novamente.
+
+A sugestão é por unidade. O Deck compara o menor anúncio com a média de vendas de sete dias. Exibe **Bom para vender** quando o menor anúncio está pelo menos 10% acima da média e **Aguardar** quando está pelo menos 10% abaixo. O preço sugerido parte da média e pode baixar até 10% para se aproximar dos anúncios. O sinal depende de uma cotação de até uma hora e de pelo menos sete unidades vendidas em sete dias. A consulta roda sob demanda enquanto a aba está aberta.
+
 ## Modo de descanso
 
-O painel abre sem carregar nenhuma página do jogo. Uma conta só cria seu WebView ao ser aberta. Ao trocar de conta, abrir **Configurações** ou **Logs** ou ir para a bandeja, o PokeIdleDECK oculta a página fora de foco e desativa a exibição da cena. As sessões abertas continuam conectadas, e os temporizadores de segundo plano ficam liberados nos perfis com DexHunt ou PokeSniper habilitado. **Encerrar sessão** fecha o WebView daquela conta, e a autenticação fica salva no perfil para a próxima abertura.
+O painel abre sem carregar nenhuma página do jogo. Uma conta só cria seu WebView ao ser aberta. Ao trocar de conta, abrir **Configurações**, **Mercado** ou **Logs**, ou ir para a bandeja, o PokeIdleDECK oculta a página fora de foco e desativa a exibição da cena. As sessões abertas continuam conectadas, e os temporizadores de segundo plano ficam liberados nos perfis com DexHunt ou PokeSniper habilitado. **Encerrar sessão** fecha o WebView daquela conta, e a autenticação fica salva no perfil para a próxima abertura.
 
 Contas novas usam **Modo Desempenho** por padrão. O modo compartilha os processos WebView2 e mantém um perfil para cada conta. Para ativá-lo em uma conta existente, encerre a sessão no Deck e marque a opção. O Deck salva a mudança automaticamente. Entre no jogo uma vez no novo perfil. Desmarcar a opção volta a usar o perfil anterior com os dados que estavam salvos nele.
 

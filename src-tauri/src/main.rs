@@ -14,7 +14,7 @@ use windows_sys::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMAN
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    webview::WebviewBuilder,
+    webview::{Color, WebviewBuilder},
     AppHandle, Emitter, EventTarget, LogicalPosition, LogicalSize, Manager, State, Webview, WebviewUrl, WindowEvent,
 };
 
@@ -26,6 +26,7 @@ const HEADER: f64 = 154.0;
 const COMPACT_HEADER: f64 = 206.0;
 const COMPACT_WIDTH: f64 = 660.0;
 const COUNT: usize = 4;
+const DECK_BACKGROUND: Color = Color(0x10, 0x14, 0x20, 0xff);
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
@@ -139,15 +140,22 @@ fn profile_location(root: &std::path::Path, index: usize, account: &Account, eco
 fn layout(app: &AppHandle) -> Result<(), String> {
     let Some(window) = app.get_window("deck") else { return Ok(()); };
     let state = app.state::<Mutex<Deck>>();
-    let (selected, old, next, low) = {
+    let (selected, old, next, low, in_tray) = {
         let deck = state.lock().map_err(message)?;
-        let next = if deck.in_tray { None } else {
-            deck.selected.map(|index| if deck.cockpit { cockpit_view(index) } else { account_view(index) })
-        };
+        let next = deck.selected.map(|index| if deck.cockpit { cockpit_view(index) } else { account_view(index) });
         let low = !deck.cockpit && deck.selected.is_some_and(|index| deck.sessions[index].low_memory());
-        (deck.selected, deck.visible.clone(), next, low)
+        (deck.selected, deck.visible.clone(), next, low, deck.in_tray)
     };
-    let size = window.inner_size().map_err(message)?.to_logical::<f64>(window.scale_factor().map_err(message)?);
+    if in_tray {
+        if let Some(view) = old.as_deref().and_then(|label| app.get_webview(label)) {
+            view.hide().map_err(message)?;
+        }
+        state.lock().map_err(message)?.visible = None;
+        return Ok(());
+    }
+    let physical_size = window.inner_size().map_err(message)?;
+    if physical_size.width == 0 || physical_size.height == 0 { return Ok(()); }
+    let size = physical_size.to_logical::<f64>(window.scale_factor().map_err(message)?);
     let header = if size.width >= 1080.0 { 106.0 } else if size.width <= COMPACT_WIDTH { COMPACT_HEADER } else { HEADER };
     let game_size = LogicalSize::new(size.width, (size.height - header).max(1.0));
     let mut dashboard_size = size;
@@ -194,24 +202,27 @@ async fn update_layout(
 
 fn tray_mode(app: &AppHandle, in_tray: bool) -> Result<(), String> {
     let Some(window) = app.get_window("deck") else { return Ok(()); };
-    {
-        let state = app.state::<Mutex<Deck>>();
-        let mut deck = state.lock().map_err(message)?;
-        if in_tray && deck.in_tray { return Ok(()); }
-        deck.in_tray = in_tray;
-    }
-    layout(app)?;
+    let state = app.state::<Mutex<Deck>>();
     if in_tray {
-        if let Some(dashboard) = app.get_webview("dashboard") { extensions::memory_target(&dashboard, true); }
-        refresh_tray(app);
+        {
+            let mut deck = state.lock().map_err(message)?;
+            if deck.in_tray { return Ok(()); }
+            deck.in_tray = true;
+        }
         window.hide().map_err(message)?;
+        layout(app)?;
     } else {
-        if let Some(dashboard) = app.get_webview("dashboard") { extensions::memory_target(&dashboard, false); }
-        window.unminimize().map_err(message)?;
+        if window.is_minimized().map_err(message)? { window.unminimize().map_err(message)?; }
+        let was_in_tray = {
+            let mut deck = state.lock().map_err(message)?;
+            std::mem::replace(&mut deck.in_tray, false)
+        };
+        if was_in_tray { layout(app)?; }
         window.show().map_err(message)?;
         window.set_focus().map_err(message)?;
     }
     let _ = app.emit_to(EventTarget::webview("dashboard"), "deck-tray", in_tray);
+    if in_tray { refresh_tray(app); }
     Ok(())
 }
 
@@ -256,6 +267,26 @@ fn get_deck(webview: Webview, app: AppHandle, state: State<Mutex<Deck>>) -> Resu
     require_dashboard(&webview)?;
     let deck = state.lock().map_err(message)?;
     Ok(snapshot(&app, &deck))
+}
+
+#[tauri::command]
+async fn market_inventory(webview: Webview, app: AppHandle, index: usize, ids: Vec<u32>) -> Result<std::collections::BTreeMap<u32, u64>, String> {
+    require_dashboard(&webview)?;
+    validate_index(index)?;
+    if ids.len() > 2_048 { return Err("O Radar retornou itens demais.".into()); }
+    let view = app.get_webview(&account_view(index)).ok_or("Abra a conta selecionada no Deck.")?;
+    let url = view.url().map_err(message)?;
+    if url.scheme() != "https" || url.host_str() != Some("pokeidle.io") || !matches!(url.path(), "/app" | "/app/") {
+        return Err("Abra o PokéIdle na conta selecionada.".into());
+    }
+    let ids = serde_json::to_string(&ids).map_err(message)?;
+    let script = format!("window.idleDeckMarketInventory?.({ids}) ?? null");
+    let (send, mut receive) = tauri::async_runtime::channel(1);
+    view.eval_with_callback(script, move |value| { let _ = send.try_send(value); }).map_err(message)?;
+    let result = receive.recv().await.ok_or("A conta foi encerrada durante a consulta.")?;
+    if result.len() > 65_536 { return Err("O inventário retornado é grande demais.".into()); }
+    serde_json::from_str::<Option<_>>(&result).map_err(message)?
+        .ok_or_else(|| "Entre no jogo com a conta selecionada para consultar o inventário.".into())
 }
 
 #[tauri::command]
@@ -330,6 +361,7 @@ fn game_view(app: &AppHandle, index: usize, account: &Account, economy: bool) ->
     let window = app.get_window("deck").ok_or("Janela do PokeIdleDECK indisponível.")?;
     let game = window.add_child(
         WebviewBuilder::new(account_view(index), WebviewUrl::External("about:blank".parse().unwrap()))
+            .background_color(DECK_BACKGROUND)
             .data_directory(profile)
             .browser_extensions_enabled(true)
             .additional_browser_args(&args)
@@ -420,6 +452,20 @@ async fn close_account(
 }
 
 #[tauri::command]
+async fn reload_account(webview: Webview, app: AppHandle, index: usize) -> Result<(), String> {
+    require_dashboard(&webview)?;
+    validate_index(index)?;
+    let game = app.get_webview(&account_view(index)).ok_or("A sessão foi encerrada.")?;
+    tauri::async_runtime::spawn_blocking(move || extensions::on_webview(&game, move |native| {
+        unsafe { native.controller().CoreWebView2().and_then(|web| web.Reload()) }.map_err(message)?;
+        let state = app.state::<Mutex<Deck>>();
+        let deck = state.lock().map_err(message)?;
+        activity::mark_disconnected(&app, index, deck, system_log::Kind::Reloading);
+        Ok(())
+    })).await.map_err(message)?
+}
+
+#[tauri::command]
 async fn account_tool(
     webview: Webview, app: AppHandle, state: State<'_, Mutex<Deck>>, tool: String,
 ) -> Result<Snapshot, String> {
@@ -438,29 +484,15 @@ async fn account_tool(
                 extensions::open_rotom(&app, &game, index, &cockpit_view(index), game_position(), folder, args, name)?;
             }
         }
-        "game" | "reload" => {}
+        "game" => {}
         _ => return Err("Esta ferramenta está desativada nesta conta.".into()),
     }
-    let reload = tool == "reload";
-    let result = update_layout(&app, move |app| {
+    update_layout(&app, move |app| {
         let state = app.state::<Mutex<Deck>>();
         let mut deck = state.lock().map_err(message)?;
-        if reload {
-            if let Some(transition) = deck.connections[index].disconnected(system_log::Kind::Reloading) {
-                system_log::record(&mut deck, index, transition);
-            }
-            deck.trainers[index] = None;
-            deck.sessions[index] = activity::Session::default();
-        }
         deck.cockpit = tool == "rotom";
-        drop(deck);
-        if reload { game.reload().map_err(message)?; }
         Ok(())
-    }).await;
-    if reload {
-        system_log::save_later(&app);
-    }
-    result
+    }).await
 }
 
 #[tauri::command]
@@ -503,12 +535,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let sales = activity::load_market_history(app_handle, activity::MarketHistory::Sales);
     let purchases = activity::load_market_history(app_handle, activity::MarketHistory::Purchases);
     let system_log = system_log::load(app_handle);
+    activity_toast::load_preference(&root);
     app.manage(activity::ResumeWriter::default());
     app.manage(system_log::Writer::default());
     app.manage(Mutex::new(Deck { accounts, resume, journal, sales, purchases, system_log, economy: detect_economy(), ..Deck::default() }));
 
     let window = tauri::window::WindowBuilder::new(app, "deck")
         .title("PokeIdleDECK")
+        .background_color(DECK_BACKGROUND)
         .inner_size(1050.0, 740.0)
         .min_inner_size(520.0, 400.0)
         .center()
@@ -516,6 +550,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let size = window.inner_size()?.to_logical::<f64>(window.scale_factor()?);
     window.add_child(
         WebviewBuilder::new("dashboard", WebviewUrl::App("index.html".into()))
+            .background_color(DECK_BACKGROUND)
             .additional_browser_args("--mute-audio --disable-audio-output"),
         LogicalPosition::new(0.0, 0.0), size,
     )?;
@@ -571,7 +606,7 @@ fn main() {
         .manage(presence::Presence::default())
         .manage(catalog::Catalog::default())
         .setup(setup)
-        .invoke_handler(tauri::generate_handler![presence::discord_activity, get_deck, refresh_market_history, clear_journal, clear_system_log, save_account, select_account, close_account, account_tool, account_usage])
+        .invoke_handler(tauri::generate_handler![presence::discord_activity, activity_toast::activity_notifications, get_deck, market_inventory, refresh_market_history, clear_journal, clear_system_log, save_account, select_account, close_account, reload_account, account_tool, account_usage])
         .build(tauri::generate_context!());
     match result {
         Ok(app) => app.run(|app, event| {

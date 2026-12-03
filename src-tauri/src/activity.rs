@@ -131,7 +131,7 @@ impl Entry {
             identity: format!("{} · NV {}", self.trainer.name, self.trainer.level),
             map: self.map.as_ref().map(|map| format!("Mapa · {map}")),
             hunt: self.hunt.as_ref().map(|hunt| format!("Hunt · {hunt}")),
-            captured: matches!(self.event, EventKind::ShinyCaptured | EventKind::Capture),
+            positive: matches!(self.event, EventKind::ShinyCaptured | EventKind::Capture),
         }
     }
 }
@@ -254,6 +254,7 @@ enum Report {
     Catch { running: bool },
     Balances { balances: Balances },
     Rotom { running: bool },
+    Sale { item: Option<String>, price: Option<u64>, currency: Currency },
     MarketHistory { history: MarketHistory, trainer: String, rows: Vec<Transaction> },
     Event {
         event: EventKind, trainer: Option<Trainer>, pokemon: Option<String>, level: Option<u32>,
@@ -270,6 +271,29 @@ fn short(text: Option<String>) -> Option<String> {
     text.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty() && value.len() <= 128)
 }
 
+pub(super) fn mark_disconnected(
+    app: &AppHandle, account: usize, mut deck: std::sync::MutexGuard<'_, super::Deck>, kind: super::system_log::Kind,
+) {
+    let update = deck.connections[account].disconnected(kind).map(|transition| {
+        let entry = super::system_log::record(&mut deck, account, transition);
+        (account, deck.connections[account].clone(), entry, deck.system_log_generation)
+    });
+    deck.trainers[account] = None;
+    let previous = &deck.sessions[account];
+    let session = Session { ultra: previous.ultra, economy: previous.economy,
+        optimized: previous.optimized, rotom_running: previous.rotom_running, ..Session::default() };
+    deck.sessions[account] = session.clone();
+    drop(deck);
+    if let Some(update) = update {
+        if let Some(toast) = update.2.notification() { super::activity_toast::enqueue(app, toast); }
+        super::system_log::save_later(app);
+        notify(app, "deck-system", update);
+    }
+    notify(app, "deck-trainer", (account, None::<Trainer>));
+    notify(app, "deck-session", (account, session));
+    super::refresh_tray(app);
+}
+
 fn report(app: &AppHandle, account: usize, report: Report) {
     let state = app.state::<std::sync::Mutex<super::Deck>>();
     let Ok(mut deck) = state.lock() else { return; };
@@ -282,29 +306,12 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             let connection = deck.connections[account].clone();
             let generation = deck.system_log_generation;
             drop(deck);
+            if let Some(toast) = entry.notification() { super::activity_toast::enqueue(app, toast); }
             super::system_log::save_later(app);
             notify(app, "deck-system", (account, connection, entry, generation));
         }
         Report::Disconnected => {
-            let transition = deck.connections[account].disconnected(super::system_log::Kind::Disconnected);
-            let update = transition.map(|transition| {
-                let entry = super::system_log::record(&mut deck, account, transition);
-                (account, deck.connections[account].clone(), entry, deck.system_log_generation)
-            });
-            deck.trainers[account] = None;
-            let previous = &deck.sessions[account];
-            let session = Session { ultra: previous.ultra, economy: previous.economy,
-                optimized: previous.optimized, rotom_running: previous.rotom_running,
-                ..Session::default() };
-            deck.sessions[account] = session.clone();
-            drop(deck);
-            if let Some(update) = update {
-                super::system_log::save_later(app);
-                notify(app, "deck-system", update);
-            }
-            notify(app, "deck-trainer", (account, None::<Trainer>));
-            notify(app, "deck-session", (account, session));
-            super::refresh_tray(app);
+            mark_disconnected(app, account, deck, super::system_log::Kind::Disconnected);
         }
         Report::Trainer { name, level } => {
             let name = name.trim();
@@ -373,6 +380,29 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             let session = session.clone();
             drop(deck);
             notify(app, "deck-session", (account, session));
+        }
+        Report::Sale { item, price, currency } => {
+            let Some(trainer) = &deck.trainers[account] else { return; };
+            let item = short(item).unwrap_or_else(|| "Mercado da Comunidade".to_owned());
+            let currency = match currency {
+                Currency::Coins => "Coins",
+                Currency::Gems => "Gemas",
+            };
+            let detail = match price.filter(|price| (1..=9_007_199_254_740_991).contains(price)) {
+                Some(price) => format!("{item} · {price} {currency}"),
+                None => item,
+            };
+            let toast = super::activity_toast::Toast {
+                account,
+                title: "Venda no mercado",
+                detail,
+                identity: format!("{} · NV {}", trainer.name, trainer.level),
+                map: None,
+                hunt: None,
+                positive: true,
+            };
+            drop(deck);
+            super::activity_toast::enqueue(app, toast);
         }
         Report::MarketHistory { history, trainer, rows } => {
             if deck.trainers[account].as_ref().map(|player| player.name.as_str()) != Some(trainer.as_str()) { return; }

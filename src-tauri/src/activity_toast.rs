@@ -1,5 +1,5 @@
-use std::{cell::RefCell, collections::VecDeque, mem::size_of, ptr::null_mut};
-use tauri::AppHandle;
+use std::{cell::RefCell, collections::VecDeque, fs, mem::size_of, path::Path, ptr::null_mut};
+use tauri::{AppHandle, Webview};
 use windows_sys::{
     core::w,
     Win32::{
@@ -8,8 +8,8 @@ use windows_sys::{
             BeginPaint, CreateFontW, CreateRoundRectRgn, DeleteObject, DrawTextW, EndPaint,
             FillRect, GetMonitorInfoW, GetStockObject, InvalidateRect, MonitorFromWindow,
             SelectObject, SetBkMode, SetDCBrushColor, SetTextColor, SetWindowRgn,
-            ANTIALIASED_QUALITY, DC_BRUSH, DEFAULT_CHARSET, DT_END_ELLIPSIS, DT_NOPREFIX,
-            DT_SINGLELINE, FW_NORMAL, FW_SEMIBOLD, HDC, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+            ANTIALIASED_QUALITY, DC_BRUSH, DEFAULT_CHARSET, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX,
+            DT_SINGLELINE, DT_VCENTER, FW_NORMAL, FW_SEMIBOLD, HDC, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
             PAINTSTRUCT, TRANSPARENT,
         },
         System::LibraryLoader::GetModuleHandleW,
@@ -18,21 +18,21 @@ use windows_sys::{
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetForegroundWindow,
                 KillTimer, RegisterClassW, SetLayeredWindowAttributes, SetTimer, SetWindowPos,
-                ShowWindow, UnregisterClassW, HTTRANSPARENT, HWND_TOPMOST, LWA_ALPHA,
-                MA_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER,
-                WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
-                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+                ShowWindow, UnregisterClassW, HWND_TOPMOST, LWA_ALPHA,
+                MA_NOACTIVATE, SW_HIDE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW,
+                WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
 };
 
 const CLASS: windows_sys::core::PCWSTR = w!("PokeIdleDeckActivityToast");
-const TIMER: usize = 1;
-const DURATION_MS: u32 = 5_000;
-const OPACITY: u8 = 191;
+const DURATION_MS: u32 = 8_000;
+const OPACITY: u8 = 255;
 const MAX_PENDING: usize = super::activity::LIMIT;
 const LOG_CSS: &str = include_str!("../../dist/deck.css");
+const PREFERENCE: &str = "activity-notifications.json";
 
 pub struct Toast {
     pub account: usize,
@@ -41,12 +41,15 @@ pub struct Toast {
     pub identity: String,
     pub map: Option<String>,
     pub hunt: Option<String>,
-    pub captured: bool,
+    pub positive: bool,
 }
 
 #[derive(Default)]
 struct Overlay {
     window: HWND,
+    close: HWND,
+    timer: usize,
+    muted: bool,
     active: Option<Toast>,
     pending: VecDeque<Toast>,
 }
@@ -55,10 +58,43 @@ thread_local! {
     static OVERLAY: RefCell<Overlay> = RefCell::default();
 }
 
+pub fn load_preference(root: &Path) {
+    let enabled = fs::read(root.join(PREFERENCE)).ok()
+        .and_then(|bytes| serde_json::from_slice::<bool>(&bytes).ok()).unwrap_or(true);
+    OVERLAY.with(|state| state.borrow_mut().muted = !enabled);
+}
+
+#[tauri::command]
+pub async fn activity_notifications(webview: Webview, app: AppHandle, enabled: Option<bool>) -> Result<bool, String> {
+    super::require_dashboard(&webview)?;
+    let root = super::data_root(&app)?;
+    let (send, mut receive) = tauri::async_runtime::channel(1);
+    app.run_on_main_thread(move || {
+        let result = OVERLAY.with(|state| {
+            let mut overlay = state.borrow_mut();
+            if let Some(enabled) = enabled.filter(|enabled| *enabled == overlay.muted) {
+                fs::create_dir_all(&root).map_err(super::message)?;
+                let pending = root.join("activity-notifications.tmp");
+                fs::write(&pending, if enabled { "true" } else { "false" }).map_err(super::message)?;
+                fs::rename(pending, root.join(PREFERENCE)).map_err(super::message)?;
+                overlay.muted = !enabled;
+                if overlay.muted {
+                    overlay.pending.clear();
+                    hide(&mut overlay);
+                }
+            }
+            Ok(!overlay.muted)
+        });
+        let _ = send.try_send(result);
+    }).map_err(super::message)?;
+    receive.recv().await.ok_or("Não foi possível atualizar as notificações.")?
+}
+
 pub fn enqueue(app: &AppHandle, toast: Toast) {
     let _ = app.run_on_main_thread(move || {
         OVERLAY.with(|state| {
             let mut overlay = state.borrow_mut();
+            if overlay.muted { return; }
             if overlay.pending.len() >= MAX_PENDING {
                 overlay.pending.pop_front();
             }
@@ -70,27 +106,44 @@ pub fn enqueue(app: &AppHandle, toast: Toast) {
     });
 }
 
-fn show_next(overlay: &mut Overlay) {
-    overlay.active = None;
-    if !overlay.window.is_null() {
-        unsafe { ShowWindow(overlay.window, SW_HIDE) };
+fn hide(overlay: &mut Overlay) {
+    if !overlay.close.is_null() {
+        unsafe { ShowWindow(overlay.close, SW_HIDE) };
     }
+    if !overlay.window.is_null() {
+        unsafe {
+            KillTimer(overlay.window, overlay.timer);
+            ShowWindow(overlay.window, SW_HIDE);
+        }
+    }
+    overlay.active = None;
+}
+
+fn show_next(overlay: &mut Overlay) {
+    hide(overlay);
     let Some(toast) = overlay.pending.pop_front() else { return };
     if overlay.window.is_null() {
         overlay.window = create_window();
     }
     let window = overlay.window;
+    if !window.is_null() && overlay.close.is_null() {
+        overlay.close = unsafe {
+            CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, CLASS, w!("Fechar notificação"),
+                WS_POPUP, 0, 0, 0, 0, window, null_mut(), GetModuleHandleW(std::ptr::null()), std::ptr::null())
+        };
+    }
     let rows = usize::from(toast.map.is_some()) + usize::from(toast.hunt.is_some());
-    if !window.is_null() && position_window(window, 86 + rows as i32 * 17) {
+    if !window.is_null() && position_window(window, overlay.close, 86 + rows as i32 * 17) {
         overlay.active = Some(toast);
+        overlay.timer = overlay.timer.wrapping_add(1).max(1);
         unsafe {
-            if SetTimer(window, TIMER, DURATION_MS, None) != 0 {
-                ShowWindow(window, SW_SHOWNOACTIVATE);
+            if SetTimer(window, overlay.timer, DURATION_MS, None) != 0 {
                 InvalidateRect(window, std::ptr::null(), 0);
+                if !overlay.close.is_null() { InvalidateRect(overlay.close, std::ptr::null(), 0); }
                 return;
             }
         }
-        overlay.active = None;
+        hide(overlay);
     }
     overlay.pending.clear();
 }
@@ -108,7 +161,7 @@ fn create_window() -> HWND {
             return null_mut();
         }
         let window = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             CLASS, w!("PokeIdleDECK"), WS_POPUP, 0, 0, 0, 0,
             null_mut(), null_mut(), instance, std::ptr::null(),
         );
@@ -123,7 +176,7 @@ fn create_window() -> HWND {
     }
 }
 
-fn position_window(window: HWND, logical_height: i32) -> bool {
+fn position_window(window: HWND, close: HWND, logical_height: i32) -> bool {
     unsafe {
         let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
         let mut info = MONITORINFO {
@@ -147,16 +200,28 @@ fn position_window(window: HWND, logical_height: i32) -> bool {
         if !region.is_null() && SetWindowRgn(window, region, 0) == 0 {
             DeleteObject(region);
         }
-        SetWindowPos(window, HWND_TOPMOST, work.right - width - margin, work.bottom - height - margin,
-            width, height, SWP_NOACTIVATE) != 0
+        let x = work.right - width - margin;
+        let y = work.bottom - height - margin;
+        if SetWindowPos(window, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW) == 0 {
+            return false;
+        }
+        if !close.is_null() {
+            SetWindowPos(close, HWND_TOPMOST, x + width - px(34), y + px(8),
+                px(26), px(25), SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        true
     }
 }
 
 unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
-        WM_TIMER if wparam == TIMER => {
-            KillTimer(window, TIMER);
-            OVERLAY.with(|state| show_next(&mut state.borrow_mut()));
+        WM_TIMER | WM_LBUTTONDOWN => {
+            OVERLAY.with(|state| {
+                let mut overlay = state.borrow_mut();
+                let expired = message == WM_TIMER && window == overlay.window && wparam == overlay.timer;
+                let dismissed = message == WM_LBUTTONDOWN && window == overlay.close;
+                if (expired || dismissed) && overlay.active.is_some() { show_next(&mut overlay); }
+            });
             0
         }
         WM_PAINT => {
@@ -165,7 +230,8 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             OVERLAY.with(|state| {
                 if let Ok(overlay) = state.try_borrow() {
                     if let Some(toast) = &overlay.active {
-                        draw(window, dc, toast);
+                        if window == overlay.close { draw_close(window, dc); }
+                        else { draw(window, dc, toast); }
                     }
                 }
             });
@@ -173,13 +239,30 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             0
         }
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
-        WM_NCHITTEST => HTTRANSPARENT as LRESULT,
         _ => DefWindowProcW(window, message, wparam, lparam),
     }
 }
 
 fn scale(value: i32, dpi: u32) -> i32 {
     (value * dpi.max(96) as i32 + 48) / 96
+}
+
+unsafe fn draw_close(window: HWND, dc: HDC) {
+    let mut rect: RECT = std::mem::zeroed();
+    GetClientRect(window, &mut rect);
+    let brush = GetStockObject(DC_BRUSH);
+    SetDCBrushColor(dc, 0x403124);
+    FillRect(dc, &rect, brush);
+    SetBkMode(dc, TRANSPARENT as i32);
+    SetTextColor(dc, 0xfff4f1);
+    let font = CreateFontW(-scale(20, GetDpiForWindow(window)), 0, 0, 0, FW_NORMAL as i32,
+        0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, ANTIALIASED_QUALITY as u32, 0, w!("Segoe UI"));
+    let previous = if font.is_null() { null_mut() } else { SelectObject(dc, font) };
+    DrawTextW(dc, w!("×"), 1, &mut rect, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+    if !font.is_null() {
+        SelectObject(dc, previous);
+        DeleteObject(font);
+    }
 }
 
 fn css_color(rule: &str, property: &str, fallback: COLORREF) -> COLORREF {
@@ -201,7 +284,7 @@ unsafe fn draw(window: HWND, dc: HDC, toast: &Toast) {
         .and_then(|(_, rules)| rules.split_once('}')).map_or("", |(rule, _)| rule);
     let accent = css_color(rule, "--accent:", 0x966e56);
     let tint = css_color(rule, "--tint:", 0x382419);
-    let event_color = if toast.captured {
+    let event_color = if toast.positive {
         css_color(LOG_CSS, "--green:", accent)
     } else {
         css_color(LOG_CSS, "--gold:", accent)
@@ -228,7 +311,8 @@ unsafe fn draw(window: HWND, dc: HDC, toast: &Toast) {
             DEFAULT_CHARSET as u32, 0, 0, ANTIALIASED_QUALITY as u32, 0, w!("Segoe UI"));
         let previous = if font.is_null() { null_mut() } else { SelectObject(dc, font) };
         SetTextColor(dc, color);
-        let mut rect = RECT { left: px(15), top: px(top), right: bounds.right - px(14), ..bounds };
+        let right = bounds.right - px(if top < 40 { 38 } else { 14 });
+        let mut rect = RECT { left: px(15), top: px(top), right, ..bounds };
         let text: Vec<u16> = label.encode_utf16().collect();
         DrawTextW(dc, text.as_ptr(), text.len() as i32, &mut rect,
             DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);

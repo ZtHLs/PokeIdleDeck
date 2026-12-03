@@ -34,6 +34,7 @@
   let position = {};
   let trainer;
   let gameSocket;
+  let inventory;
   let lastCombat = 0;
   let combatTimer;
   let contextSignature;
@@ -57,6 +58,17 @@
   const trainerAttribute = 'data-idledeck-trainer';
 
   const report = (kind, data) => bridge.postMessage('idledeck:' + JSON.stringify({kind, ...data}));
+  Object.defineProperty(window, 'idleDeckMarketInventory', {
+    value: ids => {
+      if (!inventory || !trainer || gameSocket?.readyState !== WebSocket.OPEN) return null;
+      const owned = {};
+      for (const id of ids) {
+        const quantity = inventory[id];
+        if (Number.isSafeInteger(quantity) && quantity > 0) owned[id] = quantity;
+      }
+      return owned;
+    },
+  });
   const clean = value => typeof value === 'string' ? value.trim().slice(0, 96) || undefined : undefined;
   function number(value) {
     const text = String(value ?? '').trim();
@@ -644,12 +656,13 @@
     if (kind === 'market' && !/"aba"\s*:\s*"historico(?:Compras)?"/.test(text)) return;
     const needsEncounterDetails = encounter?.slot != null && (!encounter.pokemon || encounter.level == null);
     if (kind === 'campo' && !/"(?:mobs|fora|centro)"\s*:/.test(text)) return;
-    if (kind === 'estado' && !/"(?:huntSlug|noCentro|casa|boss|safari|mistico|activeId|pkMud|pkFora|pokemons|gold|orbs|diamonds|nick|xp|xpProximo|balls|items)"\s*:/.test(text)
+    if (kind === 'estado' && !/"(?:cheio|huntSlug|noCentro|casa|boss|safari|mistico|activeId|pkMud|pkFora|pokemons|gold|orbs|diamonds|nick|xp|xpProximo|balls|items)"\s*:/.test(text)
       && (!pendingScores.size || !text.includes('"pokemons"'))) return;
     let packet;
     try { packet = JSON.parse(text); } catch { return; }
     if (kind === 'welcome') {
       const state = packet.estado;
+      inventory = state ? state.items ?? {} : undefined;
       identify(state?.nick, state?.level);
       if (trainer) report('connected', {name: trainer.name});
       marketSync.clear();
@@ -687,6 +700,9 @@
     } else if (kind === 'market') {
       receiveMarketHistory(packet);
     } else if (kind === 'estado') {
+      if (packet.estado && (packet.estado.cheio || Object.hasOwn(packet.estado, 'items'))) {
+        inventory = packet.estado.items ?? {};
+      }
       identify(packet.estado?.nick ?? trainer?.name, packet.estado?.level ?? trainer?.level);
       publishBalances(packet.estado);
       updateUltraStats(packet.estado);
@@ -718,6 +734,14 @@
     } else {
       for (const item of packet.ev ?? []) {
         if (item.k === 'marketVendido') {
+          if (trainer) {
+            const price = Number(item.valor);
+            report('sale', {
+              item: clean(item.descricao),
+              price: Number.isSafeInteger(price) && price > 0 ? price : undefined,
+              currency: item.moeda === 'orb' ? 'gems' : 'coins',
+            });
+          }
           requestMarketHistory('sales');
         } else if (item.k === 'marketComprado' || item.k === 'marketCompradoLote') {
           requestMarketHistory('purchases');
@@ -755,9 +779,12 @@
       const socket = Reflect.construct(target, args, type);
       if (socket.url === 'wss://pokeidle.io/') {
         gameSocket = socket;
+        inventory = undefined;
         socket.addEventListener('message', event => { if (gameSocket === socket) receive(event); });
         socket.addEventListener('close', () => {
-          if (gameSocket !== socket || !trainer) return;
+          if (gameSocket !== socket) return;
+          inventory = undefined;
+          if (!trainer) return;
           marketSync.clear();
           trainer = encounter = undefined;
           wallet = matchupCatalog = matchupRequest = matchupSignature = activeId = undefined;

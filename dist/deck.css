@@ -47,6 +47,36 @@ h2 { margin: 0; font-size: 23px; letter-spacing: -.025em; }
 .page-heading p { margin: 4px 0 0; color: var(--muted); }
 #measure { color: #c5e8ff; background: #18354d; border-color: #3d6583; }
 .presence-setting { display: block; margin: 10px 0; }
+.log-options { display: flex; flex-wrap: wrap; gap: 0 16px; }
+#market { max-width: none; padding: 12px clamp(12px, 2vw, 24px); }
+.market-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.market-toolbar h2 { margin-right: 4px; font-size: 19px; }
+#market-account { max-width: min(200px, 45vw); }
+#market-search {
+  flex: 1 1 110px;
+  min-width: 0;
+  max-width: 290px;
+  padding: 5px 9px;
+  font: inherit;
+  color: inherit;
+  background: #192438;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+#market-status { color: var(--muted); margin: 7px 0; font-size: 12px; }
+.market-table { border: 1px solid var(--border); border-radius: 8px; overflow: auto; max-height: calc(100dvh - 168px); }
+.market-table table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+.market-table th, .market-table td { padding: 5px 7px; border-bottom: 1px solid #28354c; text-align: right; white-space: nowrap; }
+.market-table th { position: sticky; top: 0; background: #24314a; color: #d0dcf3; }
+.market-table tbody tr:nth-child(odd) { background: #151e30; }
+.market-table tbody tr:hover { background: #202e45; }
+.market-table tbody tr:last-child td { border-bottom: 0; }
+.market-table :is(th,td):first-child { width: 100%; text-align: left; white-space: normal; }
+.market-table :is(th,td):last-child { text-align: left; white-space: normal; }
+.market-target { font-weight: 700; }
+.market-sell { color: var(--green); }
+.market-wait { color: var(--gold); }
+.market-neutral { color: var(--muted); }
 #accounts { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 13px; }
 [data-slot="0"] { --accent: #71c6ff; --tint: #203b54; }
 [data-slot="1"] { --accent: #8de1ae; --tint: #213e39; }
@@ -122,7 +152,8 @@ input[type="checkbox"] { accent-color: var(--accent); }
   header, main { padding-inline: 13px; }
   nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
   nav .account-tab { max-width: none; padding-inline: 6px; }
-  nav .utility { grid-column: span 2; margin-left: 0; }
+  nav .utility { margin-left: 0; padding-inline: 4px; }
+  nav .settings-tab { grid-column: span 2; }
   .actions { flex-wrap: wrap; }
   #accounts { grid-template-columns: minmax(0, 1fr); }
   .page-heading { flex-wrap: wrap; }

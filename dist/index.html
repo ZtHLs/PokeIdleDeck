@@ -34,10 +34,40 @@
     <p class="usage" id="shared-usage" hidden></p>
     <section id="accounts" aria-label="Configuração das quatro contas"></section>
   </main>
+  <main id="market" hidden>
+    <div class="market-toolbar">
+      <h2>Mercado</h2>
+      <select id="market-account" aria-label="Conta do inventário">
+        <option value="">Selecionar conta</option>
+      </select>
+      <button type="button" id="market-refresh" disabled>Atualizar</button>
+      <select id="market-currency" aria-label="Moeda">
+        <option value="gold">Coins</option>
+        <option value="orb">Gemas</option>
+      </select>
+      <input id="market-search" type="search" aria-label="Buscar item" placeholder="Buscar item">
+    </div>
+    <p id="market-status" role="status">Selecione uma conta conectada.</p>
+    <div class="market-table" id="market-table" hidden>
+      <table aria-label="Preços unitários dos itens disponíveis para venda">
+        <thead>
+          <tr>
+            <th scope="col">Item</th><th scope="col" title="Quantidade no inventário">Qtd.</th>
+            <th scope="col">Sugerido</th><th scope="col" title="Menor preço anunciado no Radar">Menor</th>
+            <th scope="col">Média 7d</th><th scope="col">Momento</th>
+          </tr>
+        </thead>
+        <tbody id="market-rows"></tbody>
+      </table>
+    </div>
+  </main>
   <main id="logs" hidden>
     <div class="page-heading">
       <h2>Logs</h2>
-      <label class="presence-setting"><input type="checkbox" id="discord-activity"> Anti-AFK do dispositivo</label>
+      <div class="log-options">
+        <label class="presence-setting"><input type="checkbox" id="discord-activity"> Anti-AFK do dispositivo</label>
+        <label class="presence-setting"><input type="checkbox" id="activity-notifications" disabled> Notificações</label>
+      </div>
     </div>
     <div class="log-switch" role="group" aria-label="Tipo de log">
       <button type="button" id="activity-tab" aria-controls="activity-log" aria-pressed="true">Atividade</button>
@@ -118,6 +148,7 @@
         <span class="session-state"></span>
         <div class="card-actions">
           <button type="button" class="open">Abrir conta</button>
+          <button type="button" class="reload" title="Recarregar a página da conta" hidden>F5</button>
           <button type="button" class="close" hidden>Encerrar sessão</button>
         </div>
       </div>
