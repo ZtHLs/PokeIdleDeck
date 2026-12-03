@@ -149,7 +149,7 @@ function syncMarketPanel() {
     marketPanel.activate(current);
   } else if (!marketModule) {
     marketModule = import('./market.js').then(({createMarketPanel}) => {
-      marketPanel = createMarketPanel(get, invoke);
+      marketPanel = createMarketPanel(get, invoke, events);
       syncMarketPanel();
     }).catch(() => {
       marketModule = undefined;

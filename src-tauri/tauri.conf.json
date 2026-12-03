@@ -11,7 +11,7 @@
     "withGlobalTauri": true,
     "windows": [],
     "security": {
-      "csp": "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src ipc: http://ipc.localhost https://vgxjjgqnwauhcghcrfvf.supabase.co"
+      "csp": "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src ipc: http://ipc.localhost"
     }
   },
   "bundle": {

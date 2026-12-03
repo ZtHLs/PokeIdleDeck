@@ -60,7 +60,7 @@ Em **Logs → Compras**, o Deck sincroniza até 120 compras do Mercado da Comuni
 
 ## Mercado
 
-Abra **Mercado** e selecione uma conta conectada. A tabela mostra apenas os itens dessa conta acompanhados pelo [Radar de Mercado](https://radar-pokeidle.github.io/itens/). Alterne entre **Coins** e **Gemas**, busque um item ou clique em **Atualizar** para consultar novamente.
+Abra **Mercado** e selecione uma conta conectada. O Deck usa a sessão dessa conta para consultar o Mercado da Comunidade diretamente no PokéIdle. A tabela cruza o catálogo oficial com as quantidades disponíveis para venda no inventário. Alterne entre **Coins** e **Gemas**, busque um item ou clique em **Atualizar** para consultar novamente.
 
 A sugestão é por unidade. O Deck compara o menor anúncio com a média de vendas de sete dias. Exibe **Bom para vender** quando o menor anúncio está pelo menos 10% acima da média e **Aguardar** quando está pelo menos 10% abaixo. O preço sugerido parte da média e pode baixar até 10% para se aproximar dos anúncios. O sinal depende de uma cotação de até uma hora e de pelo menos sete unidades vendidas em sete dias. A consulta roda sob demanda enquanto a aba está aberta.
 

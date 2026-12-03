@@ -35,6 +35,9 @@
   let trainer;
   let gameSocket;
   let inventory;
+  let inventoryLocks;
+  let marketCatalog;
+  let marketQuoteQuery;
   let lastCombat = 0;
   let combatTimer;
   let contextSignature;
@@ -58,17 +61,6 @@
   const trainerAttribute = 'data-idledeck-trainer';
 
   const report = (kind, data) => bridge.postMessage('idledeck:' + JSON.stringify({kind, ...data}));
-  Object.defineProperty(window, 'idleDeckMarketInventory', {
-    value: ids => {
-      if (!inventory || !trainer || gameSocket?.readyState !== WebSocket.OPEN) return null;
-      const owned = {};
-      for (const id of ids) {
-        const quantity = inventory[id];
-        if (Number.isSafeInteger(quantity) && quantity > 0) owned[id] = quantity;
-      }
-      return owned;
-    },
-  });
   const clean = value => typeof value === 'string' ? value.trim().slice(0, 96) || undefined : undefined;
   function number(value) {
     const text = String(value ?? '').trim();
@@ -644,6 +636,62 @@
     if (marketRequests.has(detail)) requestMarketHistory(detail);
   });
 
+  Object.defineProperty(window, 'idleDeckMarketQuotes', {
+    value(requestId, cancel) {
+      if (cancel) {
+        if (marketQuoteQuery?.requestId === requestId) marketQuoteQuery.requestId = null;
+        return true;
+      }
+      if (!inventory || !trainer || !Array.isArray(marketCatalog) || gameSocket?.readyState !== WebSocket.OPEN) return false;
+      if (marketQuoteQuery?.deadline > Date.now()) {
+        marketQuoteQuery.requestId = requestId;
+        return true;
+      }
+      marketQuoteQuery = {requestId, deadline: Date.now() + 10_000};
+      try {
+        gameSocket.send(JSON.stringify({t: 'market.itens'}));
+        return true;
+      } catch {
+        marketQuoteQuery = undefined;
+        return false;
+      }
+    },
+  });
+
+  function receiveMarketQuotes(packet) {
+    const query = marketQuoteQuery;
+    marketQuoteQuery = undefined;
+    if (query?.requestId == null || Date.now() > query.deadline || !inventory || !marketCatalog) return;
+    const summary = packet.resumo;
+    const averages = packet.medias;
+    const isRecord = value => value != null && typeof value === 'object' && !Array.isArray(value);
+    if ((!isRecord(summary) && summary != null) || (!isRecord(averages) && averages != null)
+      || (!Object.hasOwn(packet, 'resumo') && !Object.hasOwn(packet, 'medias'))) {
+      report('market_quotes', {requestId: query.requestId, error: 'O Mercado do PokéIdle retornou uma resposta inválida.'});
+      return;
+    }
+    const positive = value => Number.isFinite(value) && value > 0 ? value : null;
+    const quote = (id, currency, key) => {
+      const lowest = positive(summary?.[id]?.[key]);
+      const average = positive(averages?.[id]?.[currency]?.media);
+      const volume = positive(averages?.[id]?.[currency]?.unidades);
+      return lowest || average ? {lowest, average, volume} : null;
+    };
+    const items = [];
+    for (const item of marketCatalog) {
+      if (!Number.isInteger(item?.id) || item.id < 1 || item.categoria === 'casa' || item.categoria === 'bicicleta') continue;
+      const stock = inventory[item.id];
+      if (!Number.isSafeInteger(stock) || stock <= 0) continue;
+      const locked = verifiedQuantity(inventoryLocks?.[item.id]) ?? 0;
+      const quantity = Math.max(0, stock - locked);
+      const name = clean(item.nome);
+      if (quantity && name) items.push({
+        name, quantity, gold: quote(item.id, 'gold', 'minGold'), orb: quote(item.id, 'orb', 'minOrb'),
+      });
+    }
+    report('market_quotes', {requestId: query.requestId, updated: Date.now(), items});
+  }
+
   function receive(event) {
     const text = event.data;
     if (typeof text !== 'string' || text.length > 6_000_000) return;
@@ -653,16 +701,20 @@
       markCombat();
       if (!/"(?:hunt|levelup|capturado|spawn|bola|morte|fugiu|marketVendido|marketComprado(?:Lote)?)"/.test(text)) return;
     }
-    if (kind === 'market' && !/"aba"\s*:\s*"historico(?:Compras)?"/.test(text)) return;
+    if (kind === 'market' && !/"aba"\s*:\s*"historico(?:Compras)?"/.test(text)
+      && (!marketQuoteQuery || !/"aba"\s*:\s*"itens"/.test(text))) return;
     const needsEncounterDetails = encounter?.slot != null && (!encounter.pokemon || encounter.level == null);
     if (kind === 'campo' && !/"(?:mobs|fora|centro)"\s*:/.test(text)) return;
-    if (kind === 'estado' && !/"(?:cheio|huntSlug|noCentro|casa|boss|safari|mistico|activeId|pkMud|pkFora|pokemons|gold|orbs|diamonds|nick|xp|xpProximo|balls|items)"\s*:/.test(text)
+    if (kind === 'estado' && !/"(?:cheio|huntSlug|noCentro|casa|boss|safari|mistico|activeId|pkMud|pkFora|pokemons|gold|orbs|diamonds|nick|xp|xpProximo|balls|items|automation)"\s*:/.test(text)
       && (!pendingScores.size || !text.includes('"pokemons"'))) return;
     let packet;
     try { packet = JSON.parse(text); } catch { return; }
     if (kind === 'welcome') {
       const state = packet.estado;
       inventory = state ? state.items ?? {} : undefined;
+      inventoryLocks = state?.automation?.itensPresos;
+      marketCatalog = packet.mercado?.catalogo;
+      marketQuoteQuery = undefined;
       identify(state?.nick, state?.level);
       if (trainer) report('connected', {name: trainer.name});
       marketSync.clear();
@@ -698,10 +750,14 @@
       report('catch', {running: document.documentElement.hasAttribute('data-idledeck-catching')});
       if (ultraRequested) setTimeout(activateUltra, 0);
     } else if (kind === 'market') {
-      receiveMarketHistory(packet);
+      if (packet.aba === 'itens') receiveMarketQuotes(packet);
+      else receiveMarketHistory(packet);
     } else if (kind === 'estado') {
       if (packet.estado && (packet.estado.cheio || Object.hasOwn(packet.estado, 'items'))) {
         inventory = packet.estado.items ?? {};
+      }
+      if (packet.estado && (packet.estado.cheio || Object.hasOwn(packet.estado, 'automation'))) {
+        inventoryLocks = packet.estado.automation?.itensPresos;
       }
       identify(packet.estado?.nick ?? trainer?.name, packet.estado?.level ?? trainer?.level);
       publishBalances(packet.estado);
@@ -779,11 +835,13 @@
       const socket = Reflect.construct(target, args, type);
       if (socket.url === 'wss://pokeidle.io/') {
         gameSocket = socket;
-        inventory = undefined;
+        inventory = inventoryLocks = marketCatalog = marketQuoteQuery = undefined;
         socket.addEventListener('message', event => { if (gameSocket === socket) receive(event); });
         socket.addEventListener('close', () => {
           if (gameSocket !== socket) return;
-          inventory = undefined;
+          const requestId = marketQuoteQuery?.requestId;
+          inventory = inventoryLocks = marketCatalog = marketQuoteQuery = undefined;
+          if (requestId != null) report('market_quotes', {requestId, error: 'A conta perdeu a conexão com o PokéIdle.'});
           if (!trainer) return;
           marketSync.clear();
           trainer = encounter = undefined;

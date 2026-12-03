@@ -1,42 +1,14 @@
-const radar = 'https://vgxjjgqnwauhcghcrfvf.supabase.co/rest/v1/rpc/radar_itens_resumo';
-const publicKey = 'sb_publishable_95GvkUYJq4Os80gWwAIC-A_ftuckIYB';
-const cacheMs = 5 * 60_000;
 const maxQuoteAgeMs = 60 * 60_000;
 const number = new Intl.NumberFormat('pt-BR');
 const shortNumber = new Intl.NumberFormat('pt-BR', {notation: 'compact', maximumFractionDigits: 2});
 const percent = new Intl.NumberFormat('pt-BR', {style: 'percent', maximumFractionDigits: 1, signDisplay: 'exceptZero'});
 const clock = new Intl.DateTimeFormat('pt-BR', {dateStyle: 'short', timeStyle: 'short'});
-const positive = value => Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : null;
 const searchKey = value => value.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '');
 
-export function readQuotes(data) {
-  if (!Array.isArray(data)) throw new Error('O Radar enviou uma resposta inválida.');
-  const items = new Map();
-  for (const row of data) {
-    const id = Number(row?.id);
-    if (!Number.isSafeInteger(id) || id < 1 || id > 0xffffffff || typeof row.nome !== 'string') continue;
-    if (row.categoria === 'casa' || row.categoria === 'bicicleta') continue;
-    if (row.moeda !== 'gold' && (row.moeda !== 'orb' || row.categoria === 'stone')) continue;
-    const item = items.get(id) ?? {id, name: row.nome, search: searchKey(row.nome), stone: row.categoria === 'stone'};
-    const updated = positive(row.em);
-    if (!item[row.moeda] || updated >= item[row.moeda].updated) {
-      item[row.moeda] = {
-        updated,
-        lowest: positive(row.menor),
-        average: positive(row.media7d),
-        volume: positive(row.volume7d),
-      };
-    }
-    items.set(id, item);
-  }
-  if (!items.size) throw new Error('O Radar ainda não tem cotações de itens.');
-  return [...items.values()];
-}
-
-export function assessSale(quote, now = Date.now()) {
+export function assessSale(quote, updated, now = Date.now()) {
   const neutral = {tone: 'neutral', target: null};
   if (!quote) return {...neutral, label: 'Sem cotação'};
-  const {updated, lowest, average, volume} = quote;
+  const {lowest, average, volume} = quote;
   if (!updated || now - updated > maxQuoteAgeMs) return {...neutral, label: 'Cotação antiga'};
   if (!average || volume < 7) return {...neutral, label: 'Poucas vendas'};
   const target = Math.max(1, Math.round(lowest ? Math.min(average, Math.max(lowest, average * 0.9)) : average));
@@ -47,19 +19,7 @@ export function assessSale(quote, now = Date.now()) {
   return {...neutral, target, difference, label: 'Preço normal'};
 }
 
-async function getQuotes(signal) {
-  const response = await fetch(radar, {
-    method: 'POST',
-    headers: {apikey: publicKey, Authorization: 'Bearer ' + publicKey, 'Content-Type': 'application/json'},
-    body: '{}',
-    credentials: 'omit',
-    signal,
-  });
-  if (!response.ok) throw new Error('Radar indisponível (HTTP ' + response.status + ').');
-  return readQuotes(await response.json());
-}
-
-export function createMarketPanel(get, invoke) {
+export function createMarketPanel(get, invoke, events) {
   const account = get('market-account');
   const currency = get('market-currency');
   const refresh = get('market-refresh');
@@ -68,13 +28,36 @@ export function createMarketPanel(get, invoke) {
   const table = get('market-table');
   const rows = get('market-rows');
   let active = false;
-  let cached;
+  let sequence = 0;
   let request;
   let owned;
+  let updated;
+  const listening = events.listen('deck-market-quotes', ({payload: [index, reply]}) => {
+    if (!request || request.index !== index || request.requestId !== reply?.requestId) return;
+    finishRequest();
+    if (reply.error || !Array.isArray(reply.items) || !Number.isSafeInteger(reply.updated)) {
+      status.textContent = reply.error || 'O Mercado do PokéIdle retornou uma resposta inválida.';
+      return;
+    }
+    owned = reply.items.filter(item => typeof item?.name === 'string' && Number.isSafeInteger(item.quantity))
+      .map(item => ({...item, search: searchKey(item.name)}));
+    updated = reply.updated;
+    render();
+  }).then(() => true, () => false);
+
+  function finishRequest() {
+    if (!request) return;
+    clearTimeout(request.timeout);
+    request = undefined;
+    refresh.disabled = false;
+  }
 
   function cancel() {
-    request?.abort();
-    request = undefined;
+    if (request?.started) {
+      const {index, requestId} = request;
+      invoke('request_market_quotes', {index, requestId, cancel: true}).catch(() => {});
+    }
+    finishRequest();
     owned = undefined;
     table.hidden = true;
     rows.replaceChildren();
@@ -87,18 +70,16 @@ export function createMarketPanel(get, invoke) {
     const now = Date.now();
     const matches = owned.filter(item => item.search.includes(query)).map(item => {
       const quote = item[mode];
-      const assessment = assessSale(quote, now);
-      if (!quote && mode === 'orb' && item.stone) assessment.label = 'Só Coins';
+      const assessment = assessSale(quote, updated, now);
       return {item, quote, assessment};
     });
     const order = {sell: 0, neutral: 1, wait: 2};
     matches.sort((a, b) => order[a.assessment.tone] - order[b.assessment.tone]
       || a.item.name.localeCompare(b.item.name, 'pt-BR'));
-    const latest = matches.reduce((max, row) => Math.max(max, row.quote?.updated ?? 0), 0);
-    const stamp = latest ? ' · Radar ' + clock.format(latest) : '';
+    const stamp = ' · Atualizado ' + clock.format(updated);
     status.textContent = matches.length ? matches.length + (matches.length === 1 ? ' item' : ' itens') +
       ' · Preços por unidade em ' + (mode === 'gold' ? 'Coins' : 'Gemas') + stamp
-      : owned.length ? 'Nenhum item corresponde à busca.' : 'Nenhum item deste inventário é acompanhado pelo Radar.';
+      : owned.length ? 'Nenhum item corresponde à busca.' : 'Nenhum item disponível para venda neste inventário.';
     table.hidden = !matches.length;
     const fragment = document.createDocumentFragment();
     for (const {item, quote, assessment} of matches) {
@@ -120,53 +101,37 @@ export function createMarketPanel(get, invoke) {
     rows.replaceChildren(fragment);
   }
 
-  async function load(force = false) {
+  async function load() {
     cancel();
     if (!active || !account.value) {
       refresh.disabled = true;
       status.textContent = account.options.length > 1 ? 'Selecione uma conta conectada.' : 'Entre no jogo com uma conta do Deck para consultar o inventário.';
       return;
     }
-    const index = Number(account.value);
-    const controller = new AbortController();
-    request = controller;
+    const task = {index: Number(account.value), requestId: ++sequence};
+    request = task;
     refresh.disabled = true;
     status.textContent = 'Consultando cotações e inventário…';
-    let timeout;
-    const expired = new Promise((_, reject) => {
-      timeout = setTimeout(() => {
-        reject(new Error('A consulta demorou demais. Tente atualizar.'));
-        controller.abort();
-      }, 12_000);
-      controller.signal.addEventListener('abort', () => {
-        clearTimeout(timeout);
-        reject(new Error('Consulta interrompida.'));
-      }, {once: true});
-    });
     try {
-      if (force || !cached || Date.now() - cached.at >= cacheMs) {
-        const items = await Promise.race([getQuotes(controller.signal), expired]);
-        if (request !== controller) return;
-        cached = {items, at: Date.now()};
-      }
-      const items = cached.items;
-      const stock = await Promise.race([invoke('market_inventory', {index, ids: items.map(item => item.id)}), expired]);
-      if (request !== controller) return;
-      owned = items.filter(item => stock[item.id] > 0).map(item => ({...item, quantity: stock[item.id]}));
-      render();
+      const ready = await listening;
+      if (request !== task) return;
+      if (!ready) throw new Error('Não foi possível receber as cotações. Reabra o Deck.');
+      task.timeout = setTimeout(() => {
+        cancel();
+        status.textContent = 'O Mercado do PokéIdle demorou para responder. Tente atualizar.';
+      }, 12_000);
+      task.started = true;
+      await invoke('request_market_quotes', {index: task.index, requestId: task.requestId, cancel: false});
     } catch (error) {
-      if (request === controller) status.textContent = error?.message || String(error);
-    } finally {
-      clearTimeout(timeout);
-      if (request === controller) {
-        request = undefined;
-        refresh.disabled = false;
+      if (request === task) {
+        finishRequest();
+        status.textContent = error?.message || String(error);
       }
     }
   }
 
   account.addEventListener('change', () => load());
-  refresh.addEventListener('click', () => load(true));
+  refresh.addEventListener('click', load);
   search.addEventListener('input', render);
   currency.addEventListener('change', render);
 

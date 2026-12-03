@@ -493,6 +493,14 @@ fn listen_source(app: &AppHandle, view: &Webview, account: usize, cockpit: Optio
                 return Ok(());
             }
             let Some(raw) = raw.strip_prefix("idledeck:") else { return Ok(()); };
+            if raw.starts_with("{\"kind\":\"market_quotes\",") {
+                if cockpit.is_none() && raw.len() <= 131_072 {
+                    if let Ok(reply) = serde_json::from_str::<serde_json::Value>(raw) {
+                        notify(&app, "deck-market-quotes", (account, reply));
+                    }
+                }
+                return Ok(());
+            }
             if raw.len() <= 1024 || (raw.len() <= 65_536 && raw.starts_with("{\"kind\":\"market_history\",")) {
                 if let Ok(update) = serde_json::from_str(raw) {
                     if matches!(update, Report::Rotom { .. }) == cockpit.is_some() { report(&app, account, update); }

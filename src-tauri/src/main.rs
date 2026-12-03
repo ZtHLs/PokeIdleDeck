@@ -270,23 +270,29 @@ fn get_deck(webview: Webview, app: AppHandle, state: State<Mutex<Deck>>) -> Resu
 }
 
 #[tauri::command]
-async fn market_inventory(webview: Webview, app: AppHandle, index: usize, ids: Vec<u32>) -> Result<std::collections::BTreeMap<u32, u64>, String> {
+fn request_market_quotes(webview: Webview, app: AppHandle, index: usize, request_id: u32, cancel: bool) -> Result<(), String> {
     require_dashboard(&webview)?;
     validate_index(index)?;
-    if ids.len() > 2_048 { return Err("O Radar retornou itens demais.".into()); }
     let view = app.get_webview(&account_view(index)).ok_or("Abra a conta selecionada no Deck.")?;
     let url = view.url().map_err(message)?;
     if url.scheme() != "https" || url.host_str() != Some("pokeidle.io") || !matches!(url.path(), "/app" | "/app/") {
         return Err("Abra o PokéIdle na conta selecionada.".into());
     }
-    let ids = serde_json::to_string(&ids).map_err(message)?;
-    let script = format!("window.idleDeckMarketInventory?.({ids}) ?? null");
-    let (send, mut receive) = tauri::async_runtime::channel(1);
-    view.eval_with_callback(script, move |value| { let _ = send.try_send(value); }).map_err(message)?;
-    let result = receive.recv().await.ok_or("A conta foi encerrada durante a consulta.")?;
-    if result.len() > 65_536 { return Err("O inventário retornado é grande demais.".into()); }
-    serde_json::from_str::<Option<_>>(&result).map_err(message)?
-        .ok_or_else(|| "Entre no jogo com a conta selecionada para consultar o inventário.".into())
+    let script = format!(
+        "window.idleDeckMarketQuotes?.({request_id}, {cancel}) ?? false"
+    );
+    if cancel { return view.eval(script).map_err(message); }
+    view.eval_with_callback(script, move |value| {
+        if value != "true" {
+            let _ = app.emit_to(EventTarget::webview("dashboard"), "deck-market-quotes", (
+                index,
+                serde_json::json!({
+                    "requestId": request_id,
+                    "error": "Aguarde a conta concluir a conexão com o Mercado do PokéIdle.",
+                }),
+            ));
+        }
+    }).map_err(message)
 }
 
 #[tauri::command]
@@ -606,7 +612,7 @@ fn main() {
         .manage(presence::Presence::default())
         .manage(catalog::Catalog::default())
         .setup(setup)
-        .invoke_handler(tauri::generate_handler![presence::discord_activity, activity_toast::activity_notifications, get_deck, market_inventory, refresh_market_history, clear_journal, clear_system_log, save_account, select_account, close_account, reload_account, account_tool, account_usage])
+        .invoke_handler(tauri::generate_handler![presence::discord_activity, activity_toast::activity_notifications, get_deck, request_market_quotes, refresh_market_history, clear_journal, clear_system_log, save_account, select_account, close_account, reload_account, account_tool, account_usage])
         .build(tauri::generate_context!());
     match result {
         Ok(app) => app.run(|app, event| {
