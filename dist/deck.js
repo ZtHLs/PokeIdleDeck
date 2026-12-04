@@ -34,6 +34,7 @@ let pendingSystemUpdates;
 let clock;
 let marketPanel;
 let marketModule;
+let marketScroll = 0;
 
 const discordActivity = get('discord-activity');
 events.listen('deck-presence-error', ({payload}) => notice(payload, true));
@@ -143,9 +144,8 @@ function openPage(name) {
 }
 
 function syncMarketPanel() {
-  if (market.hidden || current.in_tray || document.hidden) {
-    marketPanel?.deactivate();
-  } else if (marketPanel) {
+  if (market.hidden || current.in_tray || document.hidden) return;
+  if (marketPanel) {
     marketPanel.activate(current);
   } else if (!marketModule) {
     marketModule = import('./market.js').then(({createMarketPanel}) => {
@@ -470,7 +470,10 @@ function render() {
   actions.hidden = selected === null;
   settings.hidden = selected !== null || page !== 'settings';
   logs.hidden = selected !== null || page !== 'logs';
-  market.hidden = selected !== null || page !== 'market';
+  const marketWasHidden = market.hidden;
+  const hideMarket = selected !== null || page !== 'market';
+  if (!marketWasHidden && hideMarket) marketScroll = window.scrollY;
+  market.hidden = hideMarket;
   if (selected !== null) {
     get('hunt').hidden = !current.accounts[selected].hunt;
     get('rotom').hidden = !current.accounts[selected].rotom;
@@ -531,6 +534,7 @@ function render() {
   }
   if (!logs.hidden) logTabs.find(([, panel]) => !panel.hidden)?.[2]();
   syncMarketPanel();
+  if (marketWasHidden && !hideMarket) window.scrollTo(0, marketScroll);
   syncSessionClock();
 }
 

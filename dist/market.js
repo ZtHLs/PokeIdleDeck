@@ -42,9 +42,9 @@ export function createMarketPanel(get, invoke, events, purchasesForAccount) {
   const itemResult = get('market-item-result');
   const pokemon = createPokemonPricing(get, invoke, events, () => purchasesForAccount(Number(account.value)));
   const pokemonView = get('market-pokemon');
-  let active = false;
   let pricing = false;
-  let trainerName;
+  let trainerName = null;
+  let accountNames = new Map();
   let sequence = 0;
   let request;
   let owned;
@@ -273,12 +273,12 @@ export function createMarketPanel(get, invoke, events, purchasesForAccount) {
     pokemonView.hidden = !pricing;
     status.hidden = currency.hidden = search.hidden = pricing;
     if (pricing) {
-      refresh.disabled = !active || !account.value;
-      pokemon.load(active && account.value ? Number(account.value) : null);
+      refresh.disabled = !account.value;
+      pokemon.load(account.value ? Number(account.value) : null);
       return;
     }
     pokemon.reset();
-    if (!active || !account.value) {
+    if (!account.value) {
       refresh.disabled = true;
       status.textContent = account.options.length > 1 ? 'Selecione uma conta conectada.' : 'Entre no jogo com uma conta do Deck para consultar o inventário.';
       return;
@@ -305,7 +305,10 @@ export function createMarketPanel(get, invoke, events, purchasesForAccount) {
     }
   }
 
-  account.addEventListener('change', () => load());
+  account.addEventListener('change', () => {
+    trainerName = accountNames.get(account.value);
+    load();
+  });
   refresh.addEventListener('click', load);
   for (const button of [itemsMode, pokemonMode]) {
     button.addEventListener('click', () => {
@@ -322,39 +325,30 @@ export function createMarketPanel(get, invoke, events, purchasesForAccount) {
 
   return {
     refreshPurchases(index) {
-      if (!active || Number(account.value) !== index) return;
+      if (!account.value || Number(account.value) !== index) return;
       if (pricing) pokemon.refreshPurchases();
       else renderItemDetails();
     },
     activate(deck) {
       const previous = account.value;
+      const hadAccounts = accountNames.size > 0;
+      accountNames = new Map();
       const options = [new Option('Selecionar conta', '')];
       deck.trainers.forEach((trainer, index) => {
         if (trainer && deck.active[index] && deck.connections[index]?.connected_at != null) {
+          accountNames.set(String(index), trainer.name);
           options.push(new Option((index + 1) + ' · ' + trainer.name, String(index)));
         }
       });
       account.replaceChildren(...options);
       account.value = options.some(option => option.value === previous) ? previous : '';
       account.disabled = options.length === 1;
-      if (!previous && options.length === 2) account.value = options[1].value;
-      const name = account.value ? deck.trainers[Number(account.value)]?.name : undefined;
-      if (!active || previous !== account.value || trainerName !== name) {
+      if (!hadAccounts && options.length === 2) account.value = options[1].value;
+      const name = accountNames.get(account.value);
+      if (previous !== account.value || trainerName !== name) {
         trainerName = name;
-        active = true;
         load();
       }
-    },
-    deactivate() {
-      if (!active) return;
-      active = false;
-      trainerName = undefined;
-      cancel();
-      pokemon.reset();
-      account.value = '';
-      search.value = '';
-      refresh.disabled = true;
-      status.textContent = 'Selecione uma conta conectada.';
     },
   };
 }
