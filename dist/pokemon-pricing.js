@@ -5,21 +5,23 @@ const currencies = {orb: 'Gemas', gold: 'Coins'};
 const findText = text => String(text ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
 
 const attributes = [
-  ['power', 1, 2.5], ['level', 20, 1.3], ['score', 0.5, 1.6],
-  ['potential', 0.5, 0.9], ['quality', 0.15, 0.6], ['iv', 12, 0.5],
-  ['refinement', 3, 0.5], ['aoe', 1, 0.6], ['zMove', 1, 0.4],
+  ['level', 10, 3.5], ['score', 0.3, 3.5], ['power', 1, 1],
+  ['potential', 0.5, 0.6], ['quality', 0.15, 0.4], ['iv', 12, 0.3],
+  ['refinement', 3, 0.4], ['aoe', 1, 0.4], ['zMove', 1, 0.3],
 ];
-const primaryAttributes = ['level', 'score', 'power'];
-const maxPriceAdjustment = Math.log(2.5);
+const primaryAttributes = ['level', 'score'];
 
-function priceAdjustment(owned, sale, sharedFields) {
+function priceAdjustment(owned, sale, sharedFields, clearlySuperior) {
   let adjustment = 0;
   if (sharedFields.has('level')) {
-    adjustment += 0.32 * Math.log((owned.level + 20) / (sale.level + 20));
+    adjustment += Math.log((owned.level + 20) / (sale.level + 20));
   }
-  if (sharedFields.has('score')) adjustment += Math.log(1.15) * (owned.score - sale.score);
-  if (sharedFields.has('power')) adjustment += Math.log(1.28) * (owned.power - sale.power);
-  return Math.exp(Math.max(-maxPriceAdjustment, Math.min(maxPriceAdjustment, adjustment)));
+  if (sharedFields.has('score')) adjustment += Math.log(1.3) * (owned.score - sale.score) / 0.5;
+  if (sharedFields.has('power')) {
+    const powerAdjustment = Math.log(1.12) * (owned.power - sale.power);
+    adjustment += clearlySuperior ? Math.max(-0.25 * adjustment, powerAdjustment) : powerAdjustment;
+  }
+  return Math.exp(Math.max(-Math.log(4), Math.min(Math.log(clearlySuperior ? 6 : 4), adjustment)));
 }
 
 function compare(owned, sale) {
@@ -27,18 +29,22 @@ function compare(owned, sale) {
     && Number.isFinite(sale[field])).map(([field]) => field));
   const shared = primaryAttributes.filter(field => sharedFields.has(field)).length;
   let distance = 0;
+  let close = shared === primaryAttributes.length;
   let better = false;
   let worse = false;
   for (const [field, step, importance] of attributes) {
     if (!sharedFields.has(field) || (field === 'potential' && sharedFields.has('score'))) continue;
     const tolerance = field === 'level' ? Math.max(step, Math.max(owned.level, sale.level) * 0.1) : step;
     const diff = (owned[field] - sale[field]) / tolerance;
+    if (primaryAttributes.includes(field) && Math.abs(diff) > 1 + 1e-9) close = false;
     distance += Math.min(4, Math.abs(diff)) * importance;
     better ||= diff >= 1;
     worse ||= diff <= -1;
   }
+  const clearlySuperior = shared === primaryAttributes.length && !close
+    && owned.level >= sale.level && owned.score >= sale.score;
   return {
-    distance, shared, adjustment: priceAdjustment(owned, sale, sharedFields),
+    distance, shared, close, clearlySuperior, adjustment: priceAdjustment(owned, sale, sharedFields, clearlySuperior),
     comparison: shared < 2 ? 'Ficha incompleta' : better && worse ? 'Atributos mistos'
       : better ? 'O seu é superior' : worse ? 'O seu é inferior' : 'Semelhante',
   };
@@ -59,7 +65,7 @@ export function estimatePokemonPrice(owned, sales, currency, now = Date.now()) {
     .map(sale => {
       const comparison = compare(owned, sale);
       const age = (now - sale.time) / day;
-      const coverage = [0.15, 0.35, 0.7, 1][comparison.shared];
+      const coverage = [0.05, 0.25, 1][comparison.shared];
       const weight = coverage * Math.exp(-comparison.distance / 5 - age / 14);
       const adjustedPrice = Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.round(sale.price * comparison.adjustment)));
       return {...sale, ...comparison, adjustedPrice, weight, age};
@@ -67,7 +73,7 @@ export function estimatePokemonPrice(owned, sales, currency, now = Date.now()) {
     .sort((a, b) => b.time - a.time);
   const count = rows.length;
   if (!count) return {rows, count};
-  const close = rows.filter(row => row.shared >= 2 && row.distance <= 7);
+  const close = rows.filter(row => row.close);
   const recent = close.filter(row => row.age <= 30);
   const sample = recent.length >= 3 ? recent : close.length >= 3 ? close : rows;
   const ordered = [...sample].sort((a, b) => b.weight - a.weight).slice(0, 24)
@@ -76,16 +82,17 @@ export function estimatePokemonPrice(owned, sales, currency, now = Date.now()) {
   const effective = weight ** 2 / ordered.reduce((sum, row) => sum + row.weight ** 2, 0);
   const quantile = fraction => weightedQuantile(ordered, weight, fraction);
   const periodMedian = (start, end) => {
-    const period = ordered.filter(row => row.shared >= 2 && row.distance <= 7 && row.age >= start && row.age < end);
+    const period = ordered.filter(row => row.close && row.age >= start && row.age < end);
     return period.length >= 3 ? weightedQuantile(period, period.reduce((sum, row) => sum + row.weight, 0), 0.5) : null;
   };
   const lastWeek = periodMedian(0, 7);
   const previousWeek = periodMedian(7, 14);
   const trend = lastWeek && previousWeek ? (lastWeek - previousWeek) / previousWeek : null;
+  const extrapolated = ordered.every(row => row.clearlySuperior);
   return {
     rows, count, used: ordered.length, suggested: quantile(0.5),
     low: quantile(0.25), high: quantile(0.75), trend,
-    limited: sample !== recent || effective < 5 || ordered.filter(row => row.shared === 3).length < 3,
+    extrapolated, limited: sample !== recent || effective < 5,
   };
 }
 
@@ -126,6 +133,8 @@ export function createPokemonPricing(get, invoke, events, purchases) {
   const currency = get('pokemon-market-currency');
   const salesSort = get('pokemon-market-sales-sort');
   const salesPeriod = get('pokemon-market-sales-period');
+  const salesMinScore = get('pokemon-market-sales-min-score');
+  const salesMinLevel = get('pokemon-market-sales-min-level');
   const rows = get('pokemon-market-rows');
   let index;
   let request;
@@ -263,7 +272,11 @@ export function createPokemonPricing(get, invoke, events, purchases) {
     if (!estimates) return;
     const key = currency.value;
     const cutoff = Date.now() - Number(salesPeriod.value) * day;
-    const visible = estimates[key].rows.filter(row => row.time >= cutoff);
+    const minimumScore = salesMinScore.valueAsNumber;
+    const minimumLevel = salesMinLevel.valueAsNumber;
+    const visible = estimates[key].rows.filter(row => row.time >= cutoff
+      && (!Number.isFinite(minimumScore) || (Number.isFinite(row.score) && row.score >= minimumScore))
+      && (!Number.isFinite(minimumLevel) || (Number.isFinite(row.level) && row.level >= minimumLevel)));
     const sorters = {
       score: (a, b) => (b.score ?? -1) - (a.score ?? -1),
       'price-high': (a, b) => b.price - a.price,
@@ -274,7 +287,7 @@ export function createPokemonPricing(get, invoke, events, purchases) {
     const fragment = document.createDocumentFragment();
     for (const sale of visible) {
       const row = document.createElement('tr');
-      for (const value of [date.format(sale.time), format(sale.price), format(sale.score), format(sale.level),
+      for (const value of [date.format(sale.time), format(sale.price), format(sale.adjustedPrice), format(sale.score), format(sale.level),
         sale.power == null ? '—' : 'P' + sale.power, format(sale.potential), format(sale.quality), format(sale.iv), sale.comparison]) {
         row.insertCell().textContent = value;
       }
@@ -327,6 +340,7 @@ export function createPokemonPricing(get, invoke, events, purchases) {
         text(box, 'strong', format(estimate.suggested));
         text(box, 'p', 'Preço sugerido · ' + estimate.used + (estimate.used === 1 ? ' venda' : ' vendas') + ' na estimativa');
         if (estimate.low !== estimate.high) text(box, 'p', 'Faixa ajustada ' + format(estimate.low) + '–' + format(estimate.high));
+        if (estimate.extrapolated) text(box, 'p', 'Preço extrapolado · seu Pokémon tem nível e nota superiores ou iguais aos da amostra, com diferença relevante em pelo menos um deles.');
         if (estimate.trend != null) text(box, 'p', estimate.trend >= 0.1 ? 'Vender na alta · vendas recentes acima da faixa anterior'
           : estimate.trend <= -0.1 ? 'Mercado na baixa · vale aguardar se puder'
           : 'Preços recentes estáveis na amostra');
@@ -435,6 +449,7 @@ export function createPokemonPricing(get, invoke, events, purchases) {
     renderList();
   });
   for (const filter of [currency, salesSort, salesPeriod]) filter.addEventListener('change', renderSales);
+  for (const filter of [salesMinScore, salesMinLevel]) filter.addEventListener('input', renderSales);
   openComparables.addEventListener('click', () => {
     showSalesTab(true);
     rosterPanel.append(picker);

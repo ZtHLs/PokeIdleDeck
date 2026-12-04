@@ -202,7 +202,7 @@ function renderTrainer(index) {
 function renderSession(index) {
   const element = accounts.querySelector(`[data-slot="${index}"] .location`);
   if (!element) return;
-  const {map, hunt, hunting, target, balances} = current.sessions[index];
+  const {map, hunt, hunting, target, balances, active_pokemon: activePokemon} = current.sessions[index];
   const samePokemon = hunt && target && hunt.trim().toLowerCase() === target.pokemon.trim().toLowerCase();
   const level = target?.level == null ? '' : 'NV ' + target.level.toLocaleString('pt-BR');
   element.hidden = !current.active[index] || !current.trainers[index];
@@ -212,6 +212,17 @@ function renderSession(index) {
   const wild = accounts.querySelector(`[data-slot="${index}"] .wild-target`);
   wild.hidden = element.hidden || !hunting || !target || Boolean(samePokemon);
   wild.textContent = target ? [target.pokemon, level].filter(Boolean).join(' · ') : '';
+  const field = accounts.querySelector(`[data-slot="${index}"] .active-pokemon`);
+  field.hidden = element.hidden || !activePokemon;
+  if (!field.hidden) {
+    const image = field.querySelector('img');
+    const portrait = activePokemon.portrait ?? 'pokebola.png';
+    if (image.getAttribute('src') !== portrait) image.src = portrait;
+    field.querySelector('strong').textContent = 'Em campo · ' + activePokemon.name + (activePokemon.shiny ? ' ✨' : '');
+    const score = activePokemon.score_millis == null ? '—'
+      : (activePokemon.score_millis / 1000).toLocaleString('pt-BR', {minimumFractionDigits: 3});
+    field.querySelector('span').textContent = 'Nv. ' + (activePokemon.level?.toLocaleString('pt-BR') ?? '—') + ' · Nota ' + score;
+  }
   const wallet = accounts.querySelector(`[data-slot="${index}"] .balances`);
   wallet.hidden = element.hidden || !balances;
   wallet.textContent = balances ? [
@@ -270,9 +281,34 @@ function renderGlobalEvent(now = Date.now()) {
   if (element.textContent !== label) element.textContent = label;
 }
 
+const pokemonTypes = {
+  NORMAL: 'Normal', FIRE: 'Fogo', WATER: 'Água', GRASS: 'Planta', ELECTRIC: 'Elétrico',
+  ICE: 'Gelo', FIGHTING: 'Lutador', POISON: 'Veneno', GROUND: 'Terra', FLYING: 'Voador',
+  PSYCHIC: 'Psíquico', BUG: 'Inseto', ROCK: 'Pedra', GHOST: 'Fantasma', DRAGON: 'Dragão',
+  DARK: 'Sombrio', STEEL: 'Aço', FAIRY: 'Fada',
+};
+
+function renderSeasonalDay(now = Date.now()) {
+  if (settings.hidden || document.hidden || current.in_tray) return;
+  let day;
+  let connected = false;
+  current.sessions.forEach(({seasonal_day: candidate}, index) => {
+    if (current.connections[index].connected_at == null) return;
+    connected = true;
+    if (candidate?.ends_at > now && Object.hasOwn(pokemonTypes, candidate.type)
+      && (!day || candidate.ends_at > day.ends_at)) day = candidate;
+  });
+  const label = day
+    ? 'Tipagem do dia · ' + pokemonTypes[day.type] + ' · 2× ataque, defesa e vida nas hunts · Muda em ' + duration(day.ends_at - now)
+    : connected ? 'Tipagem do dia indisponível.' : 'Conecte uma conta para consultar a tipagem do dia.';
+  const element = get('seasonal-day-settings');
+  if (element.textContent !== label) element.textContent = label;
+}
+
 function updateSessionTimes() {
   const now = Date.now();
   renderGlobalEvent(now);
+  renderSeasonalDay(now);
   if (!settings.hidden) {
     accounts.querySelectorAll('.session-time').forEach((element, index) => {
       const started = current.connections[index].opened_at;
@@ -664,6 +700,7 @@ events.listen('deck-session', ({payload: [index, session]}) => {
   if (!current) return;
   current.sessions[index] = session;
   renderGlobalEvent();
+  renderSeasonalDay();
   renderSession(index);
   if (current.selected === index) renderMode();
   if (!logs.hidden) renderExtensionStatus();
@@ -683,6 +720,7 @@ function applySystemUpdate([index, connection, entry, generation]) {
   if (!current || generation !== current.system_log_generation) return;
   current.connections[index] = connection;
   renderGlobalEvent();
+  renderSeasonalDay();
   if (!current.system_log.some(prior => prior.account === entry.account && prior.kind === entry.kind
       && prior.timestamp === entry.timestamp)) {
     current.system_log = [entry, ...current.system_log].slice(0, 200);

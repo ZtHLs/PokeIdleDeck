@@ -43,6 +43,8 @@
   let itemCatalogById = new Map();
   let serverOffset = 0;
   let eventSignature;
+  let seasonalSignature;
+  let activePokemonRequest;
   let marketQuoteQuery;
   let pokemonMarketQuery;
   let pokemonMarketReady = false;
@@ -95,6 +97,18 @@
     if (eventSignature === signature) return;
     eventSignature = signature;
     report('global_event', {event});
+  }
+
+  function publishSeasonalDay(state, full = false) {
+    if (!trainer || (!full && !Object.hasOwn(state ?? {}, 'diaSazonal'))) return;
+    const source = state?.diaSazonal;
+    const endsAt = Number(source?.fim) + serverOffset;
+    const day = /^[A-Z]{3,8}$/.test(source?.tipo)
+      && Number.isSafeInteger(endsAt) && endsAt > Date.now() ? {type: source.tipo, ends_at: endsAt} : null;
+    const signature = JSON.stringify(day);
+    if (seasonalSignature === signature) return;
+    seasonalSignature = signature;
+    report('seasonal_day', {day});
   }
   const clean = value => typeof value === 'string' ? value.trim().slice(0, 96) || undefined : undefined;
   function number(value) {
@@ -479,6 +493,7 @@
       encounter = undefined;
       publishContext();
     }
+    publishActivePokemon();
   }
 
   function log(event, data, where = place()) {
@@ -834,6 +849,43 @@
     return pokemonPortraits.get(look);
   }
 
+  function publishActivePokemon() {
+    if (!trainer) return;
+    const pokemon = !position.noCentro && ownedPokemon.get(number(activeId));
+    const signature = pokemon ? JSON.stringify(pokemon) : '';
+    if (activePokemonRequest?.signature === signature && Date.now() < activePokemonRequest.retryAt) return;
+    const samePokemon = activePokemonRequest?.id === pokemon?.id;
+    const request = {signature, id: pokemon?.id, retryAt: Infinity};
+    activePokemonRequest = request;
+    if (!pokemon) {
+      report('active_pokemon', {pokemon: null});
+      return;
+    }
+    const snapshot = {...pokemon};
+    const send = (profile, portrait) => {
+      report('active_pokemon', {pokemon: profile.name ? {
+        name: profile.name, level: profile.level, shiny: profile.shiny, portrait,
+        score_millis: profile.score == null ? undefined : Math.round(profile.score * 1000),
+      } : null});
+    };
+    const profile = pokemonProfile(snapshot);
+    const portrait = pokemonPortrait(snapshot);
+    const catalog = !profile.name || profile.score == null || !portrait ? getScoreCatalog() : undefined;
+    if (!samePokemon || !portrait || !profile.name) send(profile);
+    void (async () => {
+      const knownSprite = await portrait;
+      if (activePokemonRequest !== request) return;
+      if (catalog && knownSprite && profile.name) send(profile, knownSprite);
+      const details = await catalog;
+      if (activePokemonRequest !== request) return;
+      const resolved = details ? pokemonProfile(snapshot, details) : profile;
+      const sprite = knownSprite ?? await pokemonPortrait(snapshot, details);
+      if (activePokemonRequest !== request) return;
+      send(resolved, sprite);
+      if (!resolved.name || resolved.score == null || !sprite) request.retryAt = Date.now() + 30_000;
+    })();
+  }
+
   async function renderPokemonPortrait(look) {
     try {
       const {carregarOutfit, quadrosDe} = await import('/sprites.mjs');
@@ -1138,14 +1190,14 @@
     if (!/^(batalha|campo(?:\.init)?|estado|welcome|market)$/.test(kind)) return;
     if (kind === 'batalha') {
       markCombat();
-      if (!/"(?:hunt|levelup|capturado|spawn|bola|morte|fugiu|marketVendido|marketComprado(?:Lote)?|evento)"/.test(text)) return;
+      if (!/"(?:hunt|levelup|capturado|spawn|bola|morte|fugiu|marketVendido|marketComprado(?:Lote)?|evento|diaSazonal)"/.test(text)) return;
     }
     if (kind === 'market' && !/"aba"\s*:\s*"historico(?:Compras)?"/.test(text)
       && (!marketQuoteQuery || !/"aba"\s*:\s*"itens"/.test(text))
       && (!pokemonMarketQuery || !/"aba"\s*:\s*"historicoGlobal"/.test(text))) return;
     const needsEncounterDetails = encounter?.slot != null && (!encounter.pokemon || encounter.level == null);
     if (kind === 'campo' && !/"(?:mobs|fora|centro)"\s*:/.test(text)) return;
-    if (kind === 'estado' && !/"(?:cheio|huntSlug|noCentro|casa|bicicleta|boss|safari|mistico|activeId|pkMud|pkFora|pokemons|gold|orbs|diamonds|nick|xp|xpProximo|balls|items|automation|economia|evento)"\s*:/.test(text)
+    if (kind === 'estado' && !/"(?:cheio|huntSlug|noCentro|casa|bicicleta|boss|safari|mistico|activeId|pkMud|pkFora|pokemons|gold|orbs|diamonds|nick|xp|xpProximo|balls|items|automation|economia|evento|diaSazonal)"\s*:/.test(text)
       && (!pendingScores.size || !text.includes('"pokemons"'))) return;
     let packet;
     try { packet = JSON.parse(text); } catch { return; }
@@ -1172,6 +1224,8 @@
       if (trainer) report('connected', {name: trainer.name});
       eventSignature = undefined;
       publishGlobalEvent(state, true);
+      seasonalSignature = activePokemonRequest = undefined;
+      publishSeasonalDay(state, true);
       marketSync.clear();
       setTimeout(() => {
         for (const history of marketRequests.keys()) requestMarketHistory(history);
@@ -1213,6 +1267,7 @@
       identify(packet.estado?.nick ?? trainer?.name, packet.estado?.level ?? trainer?.level);
       updateMarketFee(packet.estado);
       publishGlobalEvent(packet.estado);
+      publishSeasonalDay(packet.estado, Boolean(packet.estado?.cheio));
       publishBalances(packet.estado);
       updateUltraStats(packet.estado);
       updateTeam(packet.estado);
@@ -1245,6 +1300,8 @@
       for (const item of packet.ev ?? []) {
         if (item.k === 'evento') {
           publishGlobalEvent(item, true);
+        } else if (item.k === 'diaSazonal' && item.fim != null) {
+          publishSeasonalDay({diaSazonal: item});
         } else if (item.k === 'marketVendido') {
           if (trainer) {
             const price = Number(item.valor);
@@ -1292,6 +1349,7 @@
       if (socket.url === 'wss://pokeidle.io/') {
         gameSocket = socket;
         eventSignature = undefined;
+        seasonalSignature = activePokemonRequest = undefined;
         serverOffset = 0;
         itemCatalogById.clear();
         pokemonMarketReady = false;
@@ -1303,6 +1361,7 @@
         socket.addEventListener('message', event => { if (gameSocket === socket) receive(event); });
         socket.addEventListener('close', () => {
           if (gameSocket !== socket) return;
+          activePokemonRequest = undefined;
           itemCatalogById.clear();
           const requestId = marketQuoteQuery?.requestId;
           inventory = inventoryLocks = houses = bicycles = marketCatalog = marketQuoteQuery = undefined;

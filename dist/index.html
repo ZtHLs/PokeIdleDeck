@@ -38,6 +38,7 @@
     <section class="global-event" aria-labelledby="global-event-title">
       <h3 id="global-event-title">Evento global do PokéIdle</h3>
       <p id="global-event-settings">Conecte uma conta para consultar o evento.</p>
+      <p id="seasonal-day-settings">Conecte uma conta para consultar a tipagem do dia.</p>
     </section>
     <p class="usage" id="shared-usage" hidden></p>
     <section id="accounts" aria-label="Configuração das quatro contas"></section>
@@ -121,10 +122,12 @@
                 <option value="30">Últimos 30 dias</option>
                 <option value="7">Últimos 7 dias</option>
               </select>
+              <input type="number" id="pokemon-market-sales-min-score" aria-label="Nota mínima das vendas comparáveis" placeholder="Nota mín." min="0" max="10" step="0.001">
+              <input type="number" id="pokemon-market-sales-min-level" aria-label="Nível mínimo das vendas comparáveis" placeholder="Nível mín." min="1" step="1">
             </div>
             <div class="market-table pokemon-market-table">
               <table aria-label="Vendas comparáveis">
-                <thead><tr><th>Data</th><th>Preço bruto</th><th>Nota</th><th>Nível</th><th>Potência</th><th>Potencial</th><th>Qualidade</th><th>IV</th><th>Seu Pokémon</th></tr></thead>
+                <thead><tr><th>Data</th><th>Preço bruto</th><th>Preço ajustado</th><th>Nota</th><th>Nível</th><th>Potência</th><th>Potencial</th><th>Qualidade</th><th>IV</th><th>Seu Pokémon</th></tr></thead>
                 <tbody id="pokemon-market-rows"></tbody>
               </table>
             </div>
@@ -251,6 +254,10 @@
       </div>
       <p class="location" hidden></p>
       <p class="location wild-target" hidden></p>
+      <div class="active-pokemon" hidden>
+        <img src="pokebola.png" width="44" height="44" alt="">
+        <div><strong></strong><span></span></div>
+      </div>
       <p class="location balances" hidden></p>
       <p class="session-time" hidden></p>
       <fieldset>

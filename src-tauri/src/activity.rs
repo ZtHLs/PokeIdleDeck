@@ -51,6 +51,8 @@ pub struct Session {
     pub balances: Option<Balances>,
     pub global_event: Option<GlobalEvent>,
     pub global_event_checked_at: Option<u64>,
+    pub seasonal_day: Option<SeasonalDay>,
+    pub active_pokemon: Option<ActivePokemon>,
     pub hunting: bool,
     pub ultra: bool,
     pub economy: bool,
@@ -65,6 +67,21 @@ pub struct GlobalEvent {
     trainer_xp: i32,
     pokemon_xp: i32,
     farm: i32,
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SeasonalDay {
+    r#type: String,
+    ends_at: u64,
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ActivePokemon {
+    name: String,
+    level: Option<u32>,
+    score_millis: Option<u16>,
+    shiny: bool,
+    portrait: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -273,6 +290,8 @@ enum Report {
     Rotom { running: bool },
     Sale { item: Option<String>, price: Option<u64>, currency: Currency },
     GlobalEvent { event: Option<GlobalEvent> },
+    SeasonalDay { day: Option<SeasonalDay> },
+    ActivePokemon { pokemon: Option<ActivePokemon> },
     MarketHistory { history: MarketHistory, trainer: String, rows: Vec<Transaction> },
     Event {
         event: EventKind, trainer: Option<Trainer>, pokemon: Option<String>, level: Option<u32>, visual: Option<String>,
@@ -394,6 +413,33 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             if session.global_event_checked_at.is_some() && session.global_event == event { return; }
             session.global_event_checked_at = Some(now);
             session.global_event = event;
+            let session = session.clone();
+            drop(deck);
+            notify(app, "deck-session", (account, session));
+        }
+        Report::SeasonalDay { day } => {
+            if deck.trainers[account].is_none() { return; }
+            let now = super::system_log::now();
+            let day = day.filter(|value| value.ends_at > now && value.ends_at <= now + 172_800_000);
+            let session = &mut deck.sessions[account];
+            if session.seasonal_day == day { return; }
+            session.seasonal_day = day;
+            let session = session.clone();
+            drop(deck);
+            notify(app, "deck-session", (account, session));
+        }
+        Report::ActivePokemon { pokemon } => {
+            if deck.trainers[account].is_none() { return; }
+            let pokemon = pokemon.and_then(|mut value| {
+                value.name = short(Some(value.name))?;
+                value.level = value.level.filter(|level| *level > 0);
+                value.score_millis = value.score_millis.filter(|score| *score <= 10_000);
+                value.portrait = value.portrait.and_then(journal_visual);
+                Some(value)
+            });
+            let session = &mut deck.sessions[account];
+            if session.active_pokemon == pokemon { return; }
+            session.active_pokemon = pokemon;
             let session = session.clone();
             drop(deck);
             notify(app, "deck-session", (account, session));
@@ -562,6 +608,7 @@ fn listen_source(app: &AppHandle, view: &Webview, account: usize, cockpit: Optio
                 return Ok(());
             }
             if raw.len() <= 1024 || (raw.len() <= 65_536 && raw.starts_with("{\"kind\":\"market_history\","))
+                || (raw.len() <= 28_672 && raw.starts_with("{\"kind\":\"active_pokemon\","))
                 || (raw.len() <= 28_672 && raw.starts_with("{\"kind\":\"event\",")) {
                 if let Ok(update) = serde_json::from_str(raw) {
                     if matches!(update, Report::Rotom { .. }) == cockpit.is_some() { report(&app, account, update); }
