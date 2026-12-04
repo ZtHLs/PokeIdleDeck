@@ -27,11 +27,13 @@ export function assessSale(quote, updated, now = Date.now(), sales) {
   return {...neutral, target, difference, label: 'Dentro da faixa habitual'};
 }
 
-export function createMarketPanel(get, invoke, events, purchasesForAccount) {
+export function createMarketPanel(get, invoke, events, purchasesForAccount, loadAssistant) {
   const account = get('market-account');
   const currency = get('market-currency');
   const itemsMode = get('market-items-mode');
   const pokemonMode = get('market-pokemon-mode');
+  const assistantMode = get('market-assistant-mode');
+  const assistantView = get('market-assistant');
   const refresh = get('market-refresh');
   const search = get('market-search');
   const status = get('market-status');
@@ -43,6 +45,7 @@ export function createMarketPanel(get, invoke, events, purchasesForAccount) {
   const pokemon = createPokemonPricing(get, invoke, events, () => purchasesForAccount(Number(account.value)));
   const pokemonView = get('market-pokemon');
   let pricing = false;
+  let assisting = false;
   let trainerName = null;
   let accountNames = new Map();
   let sequence = 0;
@@ -203,7 +206,7 @@ export function createMarketPanel(get, invoke, events, purchasesForAccount) {
   }
 
   function render() {
-    if (!owned || pricing) return;
+    if (!owned || pricing || assisting) return;
     const query = searchKey(search.value.trim());
     const mode = currency.value;
     if (ranked?.mode !== mode || (updated && Date.now() >= ranked.expires)) {
@@ -271,7 +274,19 @@ export function createMarketPanel(get, invoke, events, purchasesForAccount) {
   async function load() {
     cancel();
     pokemonView.hidden = !pricing;
-    status.hidden = currency.hidden = search.hidden = pricing;
+    assistantView.hidden = !assisting;
+    refresh.hidden = assisting;
+    status.hidden = currency.hidden = search.hidden = pricing || assisting;
+    if (assisting) {
+      pokemon.reset();
+      const assistantStatus = get('assistant-status');
+      assistantStatus.textContent = 'Carregando assistente…';
+      try {
+        const assistant = await loadAssistant();
+        if (assisting) assistant.show(account.value ? Number(account.value) : null);
+      } catch (error) { assistantStatus.textContent = String(error); }
+      return;
+    }
     if (pricing) {
       refresh.disabled = !account.value;
       pokemon.load(account.value ? Number(account.value) : null);
@@ -310,13 +325,13 @@ export function createMarketPanel(get, invoke, events, purchasesForAccount) {
     load();
   });
   refresh.addEventListener('click', load);
-  for (const button of [itemsMode, pokemonMode]) {
+  const modeButtons = [itemsMode, pokemonMode, assistantMode];
+  for (const button of modeButtons) {
     button.addEventListener('click', () => {
-      const next = button === pokemonMode;
-      if (next === pricing) return;
-      pricing = next;
-      itemsMode.setAttribute('aria-pressed', String(!pricing));
-      pokemonMode.setAttribute('aria-pressed', String(pricing));
+      if (button.getAttribute('aria-pressed') === 'true') return;
+      pricing = button === pokemonMode;
+      assisting = button === assistantMode;
+      for (const option of modeButtons) option.setAttribute('aria-pressed', String(option === button));
       load();
     });
   }

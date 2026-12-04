@@ -54,7 +54,8 @@ pub fn install_rotom(root: &Path) -> Result<(), String> {
 
 pub fn check_rotom_once(root: PathBuf) {
     if !rotom_installed(&root) { return; }
-    tauri::async_runtime::spawn_blocking(move || run_rotom_installer(&root, true));
+    static CHECK: std::sync::Once = std::sync::Once::new();
+    CHECK.call_once(|| { tauri::async_runtime::spawn_blocking(move || run_rotom_installer(&root, true)); });
 }
 
 pub fn apply_rotom_update(root: &Path) -> std::io::Result<()> {

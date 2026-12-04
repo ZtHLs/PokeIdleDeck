@@ -23,7 +23,9 @@
     [70012, 'Fragmento de Pedra Brilhante'], [70013, 'Fragmento de Bicicleta'],
   ]);
   const customDrop = /^(?:sacrifice bone|osso (?:de|do) sacrif[ií]cio|shiny egg fragment|fragmento de ovo shiny)$/i;
-  const huntFields = ['huntSlug', 'noCentro', 'casa', 'boss', 'safari', 'mistico'];
+  const huntFields = ['huntSlug', 'noCentro', 'casa', 'boss', 'safari', 'mistico', 'outlandTier'];
+  let outlandTiers = new Map();
+  let pokemonMarketRules;
   const sightings = new Map();
   const fieldMobs = new Map();
   const pendingScores = new Map();
@@ -33,6 +35,89 @@
   let hunts = new Map();
   let position = {};
   let trainer;
+  let assistantTrainerId;
+  let rotomState;
+  let assistantMarketQuote;
+  let assistantListings;
+  let assistantSignature;
+  let assistantScheduled;
+  let assistantQuoteTime = 0;
+  let marketCombat;
+
+  function updateRotom(event) {
+    if (event.source !== window || event.data?.source !== 'ROTOM_POPUP') return;
+    const data = event.data;
+    if (data.type === 'INIT_SNIPER') {
+      rotomState = {enabled: data.enabled === true, rules: Array.isArray(data.rules) ? data.rules : [], config: data.globalConfig};
+    } else if (rotomState && data.type === 'SET_SNIPER_ENABLED') {
+      rotomState.enabled = data.enabled === true;
+    } else if (rotomState && data.type === 'UPDATE_SNIPER_RULES' && Array.isArray(data.rules)) {
+      rotomState.rules = data.rules;
+    } else if (rotomState && data.type === 'UPDATE_SNIPER_CONFIG') {
+      rotomState.config = {...rotomState.config, ...data.config};
+    } else return;
+    scheduleAssistant();
+  }
+  window.addEventListener('message', updateRotom);
+
+  function scheduleAssistant() {
+    if (assistantScheduled || !trainer || !assistantTrainerId) return;
+    assistantScheduled = setTimeout(() => {
+      assistantScheduled = undefined;
+      if (!trainer || !assistantTrainerId || gameSocket?.readyState !== WebSocket.OPEN) return;
+      const targets = new Map();
+      for (const rule of (rotomState?.rules ?? []).slice(0, 50)) {
+        const id = positiveInteger(rule?.targetId);
+        const name = clean(rule?.targetName);
+        if (!name) continue;
+        const pokemon = rule.targetType === 'pokemon';
+        const item = pokemon ? undefined : itemCatalogById.get(id);
+        const key = (pokemon ? 'pokemon:' : 'item:') + (id ?? name);
+        const caps = {
+          coins: positiveInteger(rule.maxPriceGold),
+          gems: positiveInteger(rule.maxPriceGems ?? rule.maxPriceDiamonds),
+        };
+        const previous = targets.get(key);
+        const active = rotomState.enabled && rule.active === true
+          && (!(rule.maxQty > 0) || (rule.totalBought || 0) < rule.maxQty)
+          && Boolean(caps.coins || caps.gems);
+        const stock = pokemon ? undefined : verifiedQuantity(inventory?.[id] ?? 0);
+        const locked = pokemon ? undefined : verifiedQuantity(inventoryLocks?.[id] ?? 0);
+        const blocked = !id ? 'Identificador do alvo indisponível'
+          : pokemon ? undefined
+          : !item || id === 5 || ['casa', 'bicicleta'].includes(item.categoria) ? 'Fora da seleção de itens negociáveis'
+          : item.categoria === 'stone' ? 'Pedras compradas ficam presas à conta'
+          : stock > 0 && stock === locked ? 'Todas as unidades estão presas no jogo' : undefined;
+        const summary = assistantMarketQuote?.[id];
+        targets.set(key, {
+          key, id, name: clean(item?.nome) ?? name, active: Boolean(active || previous?.active),
+          caps: {coins: Math.max(caps.coins ?? 0, previous?.caps.coins ?? 0) || undefined,
+            gems: Math.max(caps.gems ?? 0, previous?.caps.gems ?? 0) || undefined},
+          stock, locked, blocked,
+          quotes: summary ? {coins: {lowest: positiveInteger(summary.minGold), time: assistantQuoteTime},
+            gems: {lowest: positiveInteger(summary.minOrb), time: assistantQuoteTime}} : undefined,
+        });
+      }
+      const config = rotomState?.config;
+      for (const [field, flag, label] of [['Shiny', 'snipeAnyShiny', 'Radar Shiny'], ['P5', 'snipeAnyP5', 'Radar P5'],
+        ['Note', 'snipeByNote', 'Radar por nota']]) {
+        if (!config?.[flag]) continue;
+        const coins = positiveInteger(config['maxPrice' + field + 'Gold']);
+        const gems = positiveInteger(config['maxPrice' + field + 'Gems'] ?? config['maxPrice' + field + 'Diamonds']);
+        const key = 'radar:' + field;
+        targets.set(key, {key, name: label, active: rotomState.enabled && Boolean(coins || gems),
+          caps: {coins, gems}, blocked: 'Radar amplo sem espécie autorizada'});
+      }
+      const snapshot = {trainer: trainer.name, trainer_id: assistantTrainerId, initialized: Boolean(rotomState),
+        enabled: rotomState?.enabled === true, targets: [...targets.values()], listings: assistantListings,
+        daily_fee: pokemonMarketRules?.dailyFee,
+        minimums: {coins: pokemonMarketRules?.goldMinimum, gems: pokemonMarketRules?.orbMinimum}};
+      const signature = JSON.stringify(snapshot);
+      if (signature === assistantSignature) return;
+      assistantSignature = signature;
+      report('assistant', {snapshot});
+    }, 350);
+  }
   let gameSocket;
   let inventory;
   let inventoryLocks;
@@ -47,6 +132,9 @@
   let activePokemonRequest;
   let marketQuoteQuery;
   let pokemonMarketQuery;
+  let marketListingSend;
+  let marketListingRequest;
+  let nativeMarketListingUntil = 0;
   let pokemonMarketReady = false;
   let collectionIds = new Set();
   let itemIcons = new Map();
@@ -137,11 +225,11 @@
         return {};
       }
     }));
-    const [note, lineage, outland, inherited, evolution, branches, mega, catalogs] = await Promise.all([
+    const [note, lineage, outland, inherited, evolution, branches, mega, catalogs, mystic] = await Promise.all([
       import('/shared/nota-pokemon.mjs'), import('/shared/linhagem-nota.mjs'),
       import('/shared/outland.mjs'), import('/shared/herdar-base-outland.mjs'),
       import('/shared/evolucoes-cruzadas.mjs'), import('/shared/evolucoes-ramificadas.mjs'),
-      import('/shared/megas.mjs'), data,
+      import('/shared/megas.mjs'), data, import('/shared/mistico.mjs').catch(() => undefined),
     ]);
     const species = catalogs.slice(0, -1).flatMap(catalog => catalog.creatures ?? []);
     const baseStats = ['baseHp', 'baseAtk', 'baseDef', 'baseSpAtk', 'baseSpDef', 'baseSpeed'];
@@ -177,6 +265,8 @@
     for (const [id, entry] of full) {
       scoring.set(Number(id), {
         pokeId: entry.pokeId, name: entry.name, notaAncestrais: entry.notaAncestrais,
+        rarity: mega.isMegaPokeId?.(id) ? 'mega' : outland.isOutlandPokeId(id) ? 'outland'
+          : mystic?.ehLendarioOuMitico?.(id) ? 'legendary' : 'normal',
         type1: entry.type1, type2: entry.type2, looktype: entry.looktype,
         ...Object.fromEntries(baseStats.map(stat => [stat, entry[stat]])),
       });
@@ -184,7 +274,7 @@
     const potential = import('/shared/potencial-nota.mjs')
       .then(({criarNotaPotencial}) => criarNotaPotencial(id => full.get(Number(id))))
       .catch(() => undefined);
-    return {scoring, potential, notaDePokemon: note.notaDePokemon, pokemonSoEmGemas: note.pokemonSoEmGemas};
+    return {scoring, combatSpecies: full, potential, notaDePokemon: note.notaDePokemon, pokemonSoEmGemas: note.pokemonSoEmGemas};
   }
 
   function getScoreCatalog() {
@@ -440,7 +530,19 @@
     if (position.casa?.dentro) return {map: 'Casa'};
     if (position.noCentro) return {map: 'Cerulean'};
     const current = hunts.get(position.huntSlug);
-    return {hunt: current?.nome ?? clean(position.huntSlug)?.replaceAll('-', ' '), map: current?.map};
+    if (current?.map === 'Outland') {
+      let tier = number(position.outlandTier) ?? 1;
+      const chosen = outlandTiers.get(tier);
+      if (chosen?.level > trainer?.level) {
+        tier = 1;
+        for (const [candidate, entry] of outlandTiers) {
+          if (entry.level <= trainer.level && candidate > tier) tier = candidate;
+        }
+      }
+      return {hunt: current.nome, map: outlandTiers.get(tier)?.label ?? 'Outland ' + tier};
+    }
+    const map = current?.map;
+    return {hunt: current?.nome ?? clean(position.huntSlug)?.replaceAll('-', ' '), map};
   }
 
   function publishContext() {
@@ -491,13 +593,13 @@
       sightings.clear();
       fieldMobs.clear();
       encounter = undefined;
-      publishContext();
     }
+    publishContext();
     publishActivePokemon();
   }
 
   function log(event, data, where = place()) {
-    if (trainer) report('event', {event, trainer, ...where, ...data});
+    if (trainer) report('event', {event, ...where, ...data});
   }
 
   function trackEncounter(pokemon, level, slot) {
@@ -536,6 +638,15 @@
     return mob;
   }
 
+  function finishShiny(item, mob) {
+    if (!mob?.sh || !mob.n) return;
+    const slot = item.slot ?? encounter?.slot;
+    if (slot == null || sightings.get(String(slot)) !== mob.n) return;
+    sightings.delete(String(slot));
+    logPokemon('shiny_missed', {pokemon: mob.n, level: number(mob.nv), timestamp: Date.now()},
+      {nome: mob.n, speciesId: mob.speciesId, lookShiny: mob.lookShiny ?? mob.looktype, shiny: true}, place());
+  }
+
   function battleMob(item, pokemon) {
     const name = clean(item.nome ?? pokemon?.nome);
     const terminal = ['morte', 'fugiu', 'capturado'].includes(item.k);
@@ -564,7 +675,7 @@
       bestCapture = {trainer: trainer.name, details: pending.details, score};
       scheduleUltra();
     }
-    if (pending.shiny || score > 3.5) {
+    if (pending.shiny || score >= 3.5) {
       logPokemon(pending.shiny ? 'shiny_captured' : 'capture',
         {...pending.details, score, timestamp: pending.at}, pending.appearance, pending.where);
     }
@@ -614,7 +725,9 @@
   }
 
   function rareDrops(item) {
-    if (item.quem !== 'selvagem' || place().map !== 'Outland' || !Array.isArray(item.drops)) return;
+    if (item.quem !== 'selvagem' || hunts.get(position.huntSlug)?.map !== 'Outland'
+      || position.noCentro || position.boss?.arena || position.mistico || position.safari?.dentro
+      || position.casa?.dentro || !Array.isArray(item.drops)) return;
     for (const drop of item.drops) {
       const name = clean(drop.nome);
       const known = outlandItems.get(Number(drop.itemId));
@@ -698,10 +811,11 @@
       if (!item || !currency || !Number.isSafeInteger(price) || price < 1 || !Number.isSafeInteger(timestamp) || timestamp < 1) return [];
       const id = line.id == null ? undefined : clean(String(line.id));
       const pokemonId = pokemon ? positiveInteger(line.pokemonId ?? line.ficha?.id) : undefined;
+      const speciesId = pokemon ? positiveInteger(line.ficha?.speciesId) : undefined;
       const itemId = line.tipo === 'item' ? positiveInteger(line.itemId ?? line.ficha?.itemId) : undefined;
       const instanceId = !pokemon ? positiveInteger(line.casaId ?? line.bicicletaId) : undefined;
       return [{id, item, level, shiny: Boolean(pokemon && line.ficha?.shiny), price, currency, timestamp,
-        pokemon_id: pokemonId, item_id: itemId, instance_id: instanceId, quantity, unit_price: unitPrice}];
+        pokemon_id: pokemonId, species_id: speciesId, item_id: itemId, instance_id: instanceId, quantity, unit_price: unitPrice}];
     });
     if (rows.length) report('market_history', {history, trainer: trainer.name, rows});
     if (!requested) return;
@@ -792,7 +906,7 @@
       const previous = ownedPokemon.get(id) ?? {};
       for (const field of ['id', 'speciesId', 'nome', 'apelido', 'level', 'nivel', 'slot', 'shiny',
         'potencia', 'quality', 'qualidade', 'ivs', 'iv', 'ivTotal', 'nota', 'refino', 'refinoTotal',
-        'tmAoe', 'tm_aoe', 'tmElemental', 'tm_elemental', 'looktype', 'lookShiny', 'notaPotencial']) {
+        'tmAoe', 'tm_aoe', 'tmElemental', 'tm_elemental', 'tmFisico', 'ginasio', 'looktype', 'lookShiny', 'notaPotencial']) {
         if (Object.hasOwn(pokemon, field)) previous[field] = pokemon[field];
       }
       ownedPokemon.set(id, previous);
@@ -806,7 +920,7 @@
     if (collectionIds.has(Number(pokemon.id))) return 'Coleção';
   }
 
-  function pokemonProfile(pokemon, catalog) {
+  function pokemonProfile(pokemon, catalog, combat) {
     const speciesId = number(pokemon.speciesId);
     const species = catalog?.scoring.get(speciesId);
     const bounded = (value, min, max) => {
@@ -817,14 +931,25 @@
       .reduce((sum, value) => sum + (Number(value) || 0), 0));
     const aoe = pokemon.tmAoe ?? pokemon.tm_aoe;
     const zMove = pokemon.tmElemental ?? pokemon.tm_elemental;
+    const level = number(pokemon.level ?? pokemon.nivel);
+    const combatSpecies = catalog?.combatSpecies.get(speciesId);
+    let pvePower;
+    let pvpPower = bounded(pokemon.ginasio?.poder, 1, Number.MAX_SAFE_INTEGER);
+    if (combat && combatSpecies && pokemon.ivs && level) {
+      try {
+        const fighter = {...pokemon, level, tmElemental: zMove};
+        pvePower = bounded(combat.poderNoNivel(fighter, combatSpecies, level), 1, Number.MAX_SAFE_INTEGER);
+        pvpPower ??= bounded(combat.poderNoGinasio(fighter, combatSpecies), 1, Number.MAX_SAFE_INTEGER);
+      } catch {}
+    }
     let score = scoreOf(pokemon);
     if (score == null && species) {
       try { score = scoreOf({nota: catalog.notaDePokemon(pokemon, species)}); } catch {}
     }
     return {
-      id: number(pokemon.id), speciesId, level: number(pokemon.level ?? pokemon.nivel),
+      id: number(pokemon.id), speciesId, level, pvePower, pvpPower,
       name: clean(pokemon.nome ?? species?.nome ?? species?.name), nickname: clean(pokemon.apelido),
-      shiny: Boolean(pokemon.shiny), power: bounded(pokemon.potencia, 1, 5),
+      shiny: Boolean(pokemon.shiny), power: bounded(pokemon.potencia, 1, 5), rarity: species?.rarity,
       quality: bounded(pokemon.quality ?? pokemon.qualidade, 0.1, 4),
       iv: bounded(iv, 0, 192), score, potential: scoreOf({nota: pokemon.notaPotencial}),
       refinement: bounded(pokemon.refinoTotal ?? pokemon.refino, 0, 100),
@@ -923,6 +1048,101 @@
   const pokemonMarketDay = 86_400_000;
   const comparableName = name => name?.normalize('NFD').replace(/\p{Diacritic}/gu, '').trim().toLowerCase();
 
+  function pokemonMarketBounds({level, score}) {
+    return {
+      nivelMin: level > 200 ? Math.max(1, level - 3000) : undefined,
+      nivelMax: level > 200 ? level - 200 : undefined,
+      notaMin: score == null ? undefined : Math.max(0, Math.round((score - 1.2) * 1000) / 1000),
+      notaMax: score == null ? undefined : Math.min(10, Math.round((score + 1.2) * 1000) / 1000),
+    };
+  }
+
+  function pokemonMarketSpecies(ficha, current) {
+    const speciesId = number(ficha.speciesId);
+    return speciesId && current.speciesId ? speciesId === current.speciesId
+      : comparableName(clean(ficha.nome)) === comparableName(current.name);
+  }
+
+  function marketListingDate(line, now) {
+    const raw = line.criadoEm ?? line.publicadoEm ?? line.anunciadoEm ?? line.listadoEm ?? line.createdAt ?? line.em;
+    const numeric = Number(raw);
+    const timestamp = Number.isFinite(numeric) ? (numeric < 1_000_000_000_000 ? numeric * 1000 : numeric)
+      : typeof raw === 'string' ? Date.parse(raw) : NaN;
+    if (Number.isSafeInteger(timestamp) && timestamp >= 1_000_000_000_000 && timestamp <= now) return timestamp;
+  }
+
+  function completePokemonMarket(query) {
+    if (!query.pending.size && !query.listingPending) void finishPokemonMarket(query);
+  }
+
+  function finishMarketListings(query, incomplete = false) {
+    query.listingsIncomplete ||= incomplete;
+    query.listingPending = false;
+    completePokemonMarket(query);
+  }
+
+  function sendMarketListings(query) {
+    if (pokemonMarketQuery !== query || !query.listingPending) return;
+    if (!query.listingPages.length) return finishMarketListings(query);
+    const now = Date.now();
+    if (nativeMarketListingUntil > now || marketListingRequest?.expires > now) {
+      setTimeout(() => sendMarketListings(query), 200);
+      return;
+    }
+    const {page, scope, filters} = query.listingPages.shift();
+    const exact = scope === 'species';
+    const seq = ++marketSequence;
+    marketListingRequest = {query, seq, page, scope, filters, expires: now + 12_000};
+    try {
+      marketListingSend(JSON.stringify({
+        t: 'market.listar', seq, pagina: page, tipo: 'pokemon', moeda: '', ordem: 'recentes',
+        busca: exact && !query.profile.speciesId ? query.pokemon.nome : '',
+        especieId: exact ? query.profile.speciesId ?? 0 : 0,
+        soShiny: exact && query.profile.shiny, ...filters,
+      }));
+    } catch {
+      marketListingRequest = undefined;
+      finishMarketListings(query, true);
+    }
+  }
+
+  function receiveMarketListings(packet, event) {
+    const request = marketListingRequest;
+    const tagged = request && packet.seq === request.seq;
+    if (!tagged && (packet.seq != null || !request || request.conflicted || (packet.pagina ?? 0) !== request.page)) {
+      nativeMarketListingUntil = 0;
+      return;
+    }
+    event.stopImmediatePropagation();
+    marketListingRequest = undefined;
+    const {query, page, scope, filters} = request;
+    if (pokemonMarketQuery !== query || !query.listingPending) return;
+    if (!Array.isArray(packet.linhas)) {
+      query.listingsIncomplete = true;
+      return sendMarketListings(query);
+    }
+    const now = Date.now() - serverOffset;
+    for (const line of packet.linhas) {
+      const {ficha, moeda: currency} = line;
+      const price = positiveInteger(line.preco);
+      if (line.tipo !== 'pokemon' || !ficha || !price || !['gold', 'orb'].includes(currency)
+        || ficha.leilao || line.leilao || line.contaBanida || (line.estado && line.estado !== 'aberto')
+        || (line.expiraEm > 0 && line.expiraEm <= now)
+        || line.vendedor === trainer.name || number(ficha.id) === query.profile.id) continue;
+      const sameSpecies = pokemonMarketSpecies(ficha, query.profile);
+      if (scope === 'species' && !sameSpecies) continue;
+      const key = currency + '/' + String(line.id ?? [ficha.id, price].join('/'));
+      if (query.listingsSeen.has(key)) continue;
+      query.listingsSeen.add(key);
+      query.listings.push({ficha: {...ficha, nota: scoreOf(line) ?? ficha.nota},
+        currency, price, sameSpecies, listedAt: marketListingDate(line, now)});
+    }
+    const more = packet.temMais === true || (page + 1) * (packet.porPagina || 24) < packet.total;
+    if (more && page < 3) query.listingPages.push({scope, filters, page: page + 1});
+    else if (more) query.listingsIncomplete = true;
+    sendMarketListings(query);
+  }
+
   function sendPokemonMarketPage(query, currency, page) {
     const seq = ++marketSequence;
     query.pending.set(seq, {currency, page});
@@ -956,26 +1176,30 @@
         sales: query.sales, incomplete: [...query.failed]});
       return;
     }
-    const catalog = await marketBudget(getScoreCatalog(), 1800);
+    const catalog = query.catalog ?? await marketBudget(getScoreCatalog(), 1800);
     if (pokemonMarketQuery !== query) return;
-    const [portrait, potential] = await Promise.all([
+    marketCombat ??= import('/shared/ginasios.mjs').catch(() => undefined);
+    const [portrait, potential, combat] = await Promise.all([
       marketBudget(pokemonPortrait(query.pokemon, catalog), 1200),
       marketBudget(catalog?.potential, 800),
+      marketBudget(marketCombat, 1200),
     ]);
     if (pokemonMarketQuery !== query) return;
     const profileOf = pokemon => {
-      const profile = pokemonProfile(pokemon, catalog);
+      const profile = pokemonProfile(pokemon, catalog, combat);
       if (potential && profile.potential == null) {
         try { profile.potential = scoreOf({nota: potential(pokemon)}); } catch {}
       }
       return profile;
     };
     const profile = profileOf(query.pokemon);
-    profile.gemsOnly = Boolean(catalog?.pokemonSoEmGemas?.(query.pokemon));
+    profile.gemsOnly = profile.shiny || Boolean(catalog?.pokemonSoEmGemas?.(query.pokemon));
     profile.location = pokemonLocation(query.pokemon);
     pokemonMarketQuery = undefined;
     const sales = query.sales.map(({ficha, ...line}) => ({...profileOf(ficha), ...line}));
-    report('pokemon_market', {requestId: query.requestId, profile, portrait, sales, goldFeePct, incomplete: [...query.failed]});
+    const listings = query.listings.map(({ficha, ...line}) => ({...profileOf(ficha), ...line}));
+    report('pokemon_market', {requestId: query.requestId, profile, portrait, sales, listings, rules: {...pokemonMarketRules, goldFeePct},
+      bounds: query.bounds ?? pokemonMarketBounds(profile), listingsIncomplete: query.listingsIncomplete, incomplete: [...query.failed]});
   }
 
   function receivePokemonMarket(packet) {
@@ -1004,21 +1228,20 @@
           query.sales.push({currency, price, time, quantity, unitPrice});
           continue;
         }
-        if (line.tipo !== 'pokemon' || !ficha || line.contaBanida || ficha.leilao || Boolean(ficha.shiny) !== current.shiny) continue;
-        const sale = pokemonProfile(ficha);
-        const sameSpecies = sale.speciesId && current.speciesId ? sale.speciesId === current.speciesId
-          : comparableName(sale.name) === comparableName(current.name);
+        if (line.tipo !== 'pokemon' || !ficha || ficha.leilao || line.contaBanida
+          || Boolean(ficha.shiny) !== current.shiny || !pokemonMarketSpecies(ficha, current)) continue;
         const key = currency + '/' + String(line.id ?? [time, price, ficha.id].join('/'));
-        if (!sameSpecies || query.seen.has(key)) continue;
+        if (query.seen.has(key)) continue;
         query.seen.add(key);
-        query.sales.push({ficha, currency, price, time});
+        query.sales.push({ficha: {...ficha, nota: scoreOf(line) ?? ficha.nota},
+          currency, price, time, sameSpecies: true});
       }
       const withinWindow = packet.linhas.some(line => Number(line.em) >= cutoff);
       const count = query.sales.filter(sale => sale.currency === currency).length;
       if (packet.temMais && page < (query.itemId ? 4 : 9) && count < (query.itemId ? 45 : 80)
         && (withinWindow || (!query.itemId && !packet.linhas.length))) sendPokemonMarketPage(query, currency, page + 1);
     }
-    if (!query.pending.size) void finishPokemonMarket(query);
+    completePokemonMarket(query);
   }
 
   function sendPokemonSelection(requestId) {
@@ -1088,16 +1311,32 @@
         report('pokemon_market', {requestId, error: 'Este Pokémon saiu da Coleção ou da Equipe. Atualize a lista.'});
         return true;
       }
-      if (itemId == null) void getScoreCatalog();
       const query = {requestId, itemId, pokemon: pokemon && {...pokemon}, profile: pokemon && pokemonProfile(pokemon),
-        pending: new Map(), sales: [], seen: new Set(), failed: new Set()};
+        pending: new Map(), sales: [], seen: new Set(), failed: new Set(),
+        listingPending: itemId == null, listings: [], listingsSeen: new Set()};
       pokemonMarketQuery = query;
+      if (query.listingPending) {
+        void marketBudget(getScoreCatalog(), 1800).then(catalog => {
+          if (pokemonMarketQuery !== query || !query.listingPending) return;
+          query.catalog = catalog;
+          query.profile = pokemonProfile(query.pokemon, catalog);
+          query.bounds = pokemonMarketBounds(query.profile);
+          const {notaMin, notaMax, nivelMin, nivelMax} = query.bounds;
+          query.listingPages = [{scope: 'species', page: 0}];
+          if (notaMin != null) query.listingPages.push({scope: 'score', page: 0,
+            filters: {notaMin: String(notaMin), notaMax: String(notaMax)}});
+          if (nivelMin != null) query.listingPages.push({scope: 'level', page: 0,
+            filters: {nivelMin: String(nivelMin), nivelMax: String(nivelMax)}});
+          sendMarketListings(query);
+        });
+      }
       for (const currency of ['gold', 'orb']) sendPokemonMarketPage(query, currency, 0);
-      if (!query.pending.size) void finishPokemonMarket(query);
+      if (!query.pending.size && !query.listingPending) completePokemonMarket(query);
       else query.timeout = setTimeout(() => {
         for (const {currency} of query.pending.values()) query.failed.add(currency);
         query.pending.clear();
-        void finishPokemonMarket(query);
+        if (query.listingPending) finishMarketListings(query, true);
+        else completePokemonMarket(query);
       }, 9_000);
       return true;
     },
@@ -1192,8 +1431,10 @@
       markCombat();
       if (!/"(?:hunt|levelup|capturado|spawn|bola|morte|fugiu|marketVendido|marketComprado(?:Lote)?|evento|diaSazonal)"/.test(text)) return;
     }
-    if (kind === 'market' && !/"aba"\s*:\s*"historico(?:Compras)?"/.test(text)
-      && (!marketQuoteQuery || !/"aba"\s*:\s*"itens"/.test(text))
+    if (kind === 'market' && !/"aba"\s*:\s*"(?:historico(?:Compras)?|meus)"/.test(text)
+      && (!(marketQuoteQuery || (rotomState?.rules.length && Date.now() - assistantQuoteTime >= 60_000))
+        || !/"aba"\s*:\s*"itens"/.test(text))
+      && (!(marketListingRequest || nativeMarketListingUntil) || !/"aba"\s*:\s*"vitrine"/.test(text))
       && (!pokemonMarketQuery || !/"aba"\s*:\s*"historicoGlobal"/.test(text))) return;
     const needsEncounterDetails = encounter?.slot != null && (!encounter.pokemon || encounter.level == null);
     if (kind === 'campo' && !/"(?:mobs|fora|centro)"\s*:/.test(text)) return;
@@ -1207,6 +1448,8 @@
       updateMarketInventory(state, true);
       marketCatalog = packet.mercado?.catalogo;
       goldFeePct = packet.mercado?.taxaGoldPct;
+      pokemonMarketRules = {goldMinimum: positiveInteger(packet.mercado?.precoMinGold),
+        orbMinimum: positiveInteger(packet.mercado?.precoMinOrb), dailyFee: positiveInteger(packet.mercado?.taxaDiaria)};
       updateMarketFee(state);
       itemCatalogById = new Map((Array.isArray(marketCatalog) ? marketCatalog : [])
         .filter(item => Number.isInteger(item?.id) && item.id > 0).map(item => [item.id, item]));
@@ -1220,7 +1463,13 @@
       clearTimeout(pokemonMarketQuery?.timeout);
       pokemonMarketQuery = undefined;
       marketQuoteQuery = undefined;
+      assistantTrainerId = positiveInteger(state?.id);
+      assistantSignature = undefined;
+      assistantMarketQuote = undefined;
+      assistantListings = undefined;
+      assistantQuoteTime = 0;
       identify(state?.nick, state?.level);
+      scheduleAssistant();
       if (trainer) report('connected', {name: trainer.name});
       eventSignature = undefined;
       publishGlobalEvent(state, true);
@@ -1243,6 +1492,8 @@
       };
       updateTeam(state);
       hunts = new Map((packet.hunts ?? []).map(entry => [entry.slug, {nome: clean(entry.nome), map: huntMap(entry)}]));
+      outlandTiers = new Map((Array.isArray(packet.outlandTiers) ? packet.outlandTiers : [])
+        .map(entry => [number(entry.tier), {label: clean(entry.rotulo), level: number(entry.nivel)}]));
       for (const [id, title] of [
         [packet.casas?.fragmento?.itemId, 'Fragmento de Chave'],
         [packet.shinyStone?.fragmentoId, 'Fragmento de Pedra Brilhante'],
@@ -1259,12 +1510,33 @@
       report('catch', {running: document.documentElement.hasAttribute('data-idledeck-catching')});
       if (ultraRequested) setTimeout(activateUltra, 0);
     } else if (kind === 'market') {
-      if (packet.aba === 'itens') receiveMarketQuotes(packet);
+      if (packet.aba === 'itens') {
+        if (rotomState?.rules.length && Date.now() - assistantQuoteTime >= 60_000) {
+          assistantMarketQuote = packet.resumo;
+          assistantQuoteTime = Date.now();
+          scheduleAssistant();
+        }
+        receiveMarketQuotes(packet);
+      }
+      else if (packet.aba === 'meus' && Array.isArray(packet.linhas)) {
+        assistantListings = {count: verifiedQuantity(packet.total) ?? packet.linhas.length,
+          items: packet.linhas.slice(0, 25).flatMap(line => {
+            const id = positiveInteger(line.id);
+            const itemId = line.tipo === 'item' && positiveInteger(line.itemId);
+            const pokemonId = line.tipo === 'pokemon' && positiveInteger(line.pokemonId ?? line.ficha?.id);
+            return id && (itemId || pokemonId) ? [{id, itemId, pokemonId, remaining: positiveInteger(line.qtd)}] : [];
+          })};
+        scheduleAssistant();
+      }
+      else if (packet.aba === 'vitrine') receiveMarketListings(packet, event);
       else if (packet.aba === 'historicoGlobal') receivePokemonMarket(packet);
       else receiveMarketHistory(packet);
     } else if (kind === 'estado') {
       updateMarketInventory(packet.estado);
+      assistantTrainerId = positiveInteger(packet.estado?.id) ?? assistantTrainerId;
       identify(packet.estado?.nick ?? trainer?.name, packet.estado?.level ?? trainer?.level);
+      if (rotomState?.rules.length && (Object.hasOwn(packet.estado ?? {}, 'items')
+        || Object.hasOwn(packet.estado ?? {}, 'automation'))) scheduleAssistant();
       updateMarketFee(packet.estado);
       publishGlobalEvent(packet.estado);
       publishSeasonalDay(packet.estado, Boolean(packet.estado?.cheio));
@@ -1313,6 +1585,10 @@
           }
           requestMarketHistory('sales');
         } else if (item.k === 'marketComprado' || item.k === 'marketCompradoLote') {
+          if (trainer && (item.k === 'marketComprado' || positiveInteger(item.qtd))) {
+            report('purchase', {item: clean(item.descricao) ?? clean(itemCatalogById.get(Number(item.itemId))?.nome),
+              quantity: positiveInteger(item.qtd)});
+          }
           requestMarketHistory('purchases');
         } else if (item.k === 'hunt') {
           const slug = item.slug ?? item.huntSlug;
@@ -1327,12 +1603,12 @@
           capture(item);
         } else if (item.k === 'morte') {
           if (item.quem === 'selvagem') {
-            battleMob(item);
+            finishShiny(item, battleMob(item));
             trackEncounter(item.nome, item.level ?? item.nivel ?? item.nv, item.slot);
           }
           rareDrops(item);
         } else if (item.k === 'fugiu') {
-          battleMob(item);
+          finishShiny(item, battleMob(item));
           trackEncounter(item.nome, item.level ?? item.nivel ?? item.nv, item.slot);
         } else if (item.k === 'spawn' || item.k === 'bola') {
           if (item.quem === 'jogador' || item.quem === 'treinador') continue;
@@ -1348,6 +1624,21 @@
       const socket = Reflect.construct(target, args, type);
       if (socket.url === 'wss://pokeidle.io/') {
         gameSocket = socket;
+        const send = socket.send.bind(socket);
+        marketListingSend = send;
+        marketListingRequest = undefined;
+        nativeMarketListingUntil = 0;
+        socket.send = data => {
+          if (socket === gameSocket && typeof data === 'string' && /^\s*\{\s*"t"\s*:\s*"market\.listar"/.test(data)) {
+            nativeMarketListingUntil = Date.now() + 12_000;
+            const request = marketListingRequest;
+            if (request) {
+              request.conflicted = true;
+              if (pokemonMarketQuery === request.query && request.query.listingPending) finishMarketListings(request.query, true);
+            }
+          }
+          return send(data);
+        };
         eventSignature = undefined;
         seasonalSignature = activePokemonRequest = undefined;
         serverOffset = 0;

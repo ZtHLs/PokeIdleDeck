@@ -18,7 +18,7 @@ pub struct Connection {
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Kind { Connected, Disconnected, Reloading, Reconnected, Closed, AppClosed }
+pub enum Kind { Connected, Disconnected, Reloading, Reconnected, Closed, AppClosed, AssistantStarted, AssistantPaused }
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Entry {
@@ -43,6 +43,7 @@ impl Entry {
             _ => return None,
         };
         Some(super::activity_toast::Toast {
+            category: Some(super::activity_toast::Category::System),
             account: self.account,
             title,
             detail,

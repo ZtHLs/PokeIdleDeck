@@ -33,6 +33,8 @@ let clearLogCommand;
 let pendingSystemUpdates;
 let clock;
 let marketPanel;
+let assistantPanel;
+let assistantModule;
 let marketModule;
 let marketScroll = 0;
 
@@ -56,19 +58,27 @@ discordActivity.addEventListener('change', async () => {
 });
 
 const notifications = get('activity-notifications');
-invoke('activity_notifications').then(enabled => {
-  notifications.checked = enabled;
-  notifications.disabled = false;
+const notificationOptions = notifications.querySelector('fieldset');
+const notificationInputs = [...notificationOptions.querySelectorAll('input')];
+function renderNotifications(categories) {
+  for (const input of notificationInputs) input.checked = categories.includes(input.value);
+  notifications.querySelector('summary').textContent = categories.length
+    ? 'Notificações · ' + categories.length : 'Notificações desligadas';
+}
+invoke('activity_notifications').then(categories => {
+  renderNotifications(categories);
+  notificationOptions.disabled = false;
 }).catch(error => notice(String(error), true));
-notifications.addEventListener('change', async () => {
-  notifications.disabled = true;
+notificationOptions.addEventListener('change', async ({target}) => {
+  notificationOptions.disabled = true;
   try {
-    notifications.checked = await invoke('activity_notifications', {enabled: notifications.checked});
+    const categories = notificationInputs.filter(input => input.checked).map(input => input.value);
+    renderNotifications(await invoke('activity_notifications', {categories}));
   } catch (error) {
-    notifications.checked = !notifications.checked;
+    target.checked = !target.checked;
     notice(String(error), true);
   } finally {
-    notifications.disabled = false;
+    notificationOptions.disabled = false;
   }
 });
 
@@ -143,6 +153,30 @@ function openPage(name) {
   }
 }
 
+function syncAssistant() {
+  if (assistantPanel) return Promise.resolve(assistantPanel);
+  assistantModule ??= import('./market-assistant.js').then(({createAssistant}) => {
+    assistantPanel = createAssistant(get, invoke, events);
+    if (current) current.sessions.forEach((session, index) => {
+      assistantPanel.updateAccount(index, session.assistant, current);
+      syncAssistantHistory(index);
+    });
+    return assistantPanel;
+  }).catch(error => {
+    assistantModule = undefined;
+    throw error;
+  });
+  return assistantModule;
+}
+
+function syncAssistantHistory(index) {
+  const trainer = current.trainers[index]?.name;
+  if (!trainer || !assistantPanel) return;
+  for (const history of ['purchases', 'sales']) {
+    assistantPanel.ingest(index, trainer, current[history][index].filter(entry => entry.trainer === trainer), history);
+  }
+}
+
 function syncMarketPanel() {
   if (market.hidden || current.in_tray || document.hidden) return;
   if (marketPanel) {
@@ -150,7 +184,7 @@ function syncMarketPanel() {
   } else if (!marketModule) {
     marketModule = import('./market.js').then(({createMarketPanel}) => {
       marketPanel = createMarketPanel(get, invoke, events, index =>
-        current.purchases[index]?.filter(entry => entry.trainer === current.trainers[index]?.name) ?? []);
+        current.purchases[index]?.filter(entry => entry.trainer === current.trainers[index]?.name) ?? [], syncAssistant);
       syncMarketPanel();
     }).catch(() => {
       marketModule = undefined;
@@ -193,8 +227,14 @@ function renderTrainer(index) {
   }
   const element = accounts.querySelector('[data-trainer="' + index + '"]');
   if (element) {
-    element.textContent = trainer ? trainer.name + ' → NV: ' + trainer.level.toLocaleString('pt-BR')
-      : current.connections[index].offline_since != null ? 'Desconectada' : current.active[index] ? 'Aguardando login' : '';
+    if (trainer) {
+      const format = value => value.toLocaleString('pt-BR');
+      const change = trainer.level - trainer.start_level;
+      element.textContent = trainer.name + ' · Nv. inicial ' + format(trainer.start_level)
+        + ' → atual ' + format(trainer.level) + ' · ' + (change >= 0 ? '+' : '−') + format(Math.abs(change)) + ' nesta sessão';
+    } else {
+      element.textContent = current.connections[index].offline_since != null ? 'Desconectada' : current.active[index] ? 'Aguardando login' : '';
+    }
     element.hidden = !element.textContent;
   }
 }
@@ -360,7 +400,8 @@ function renderSystemLog() {
   connectionStatus.hidden = !active.length;
 
   const labels = {connected: 'Conectou', disconnected: 'Perdeu a conexão', reloading: 'Recarregou o jogo',
-    reconnected: 'Reconectou', closed: 'Sessão encerrada pelo Deck', app_closed: 'Aplicativo encerrado'};
+    reconnected: 'Reconectou', closed: 'Sessão encerrada pelo Deck', app_closed: 'Aplicativo encerrado',
+    assistant_started: 'Assistente ativado', assistant_paused: 'Assistente pausado'};
   const rows = current.system_log.filter(entry => visible(entry.account)).map(entry => {
     const row = document.createElement('li');
     row.dataset.slot = entry.account;
@@ -423,11 +464,11 @@ function renderJournal() {
     line.dataset.slot = item.account;
     const marker = document.createElement('strong');
     marker.textContent = {
-      shiny_seen: 'Shiny avistado', shiny_captured: 'Shiny capturado',
+      shiny_seen: 'Shiny avistado · captura pendente', shiny_captured: 'Shiny capturado', shiny_missed: 'Shiny não capturado',
       capture: 'Captura normal', outland_drop: 'Drop raro da Outland',
     }[item.event];
     marker.dataset.captured = ['shiny_captured', 'capture'].includes(item.event);
-    marker.dataset.shiny = ['shiny_seen', 'shiny_captured'].includes(item.event);
+    marker.dataset.shiny = ['shiny_seen', 'shiny_captured', 'shiny_missed'].includes(item.event);
     const pokemon = [item.item ? item.item + (item.quantity > 1 ? ' ×' + item.quantity : '') : '',
       item.pokemon, item.level == null ? '' : 'NV ' + item.level.toLocaleString('pt-BR'),
       item.score == null ? '' : 'Nota ' + rating.format(item.score)].filter(Boolean).join(' · ');
@@ -686,6 +727,7 @@ logConfirm.addEventListener('close', async () => {
 events.listen('deck-trainer', ({payload: [index, trainer]}) => {
   if (!current) return;
   current.trainers[index] = trainer;
+  assistantPanel?.updateAccount(index, current.sessions[index].assistant, current);
   if (!market.hidden) syncMarketPanel();
   renderTrainer(index);
   renderSession(index);
@@ -710,6 +752,16 @@ events.listen('deck-log', ({payload}) => {
   current.journal = [payload, ...current.journal].slice(0, 120);
   if (!logs.hidden) renderJournal();
 });
+events.listen('deck-assistant-session', ({payload: [index, snapshot]}) => {
+  if (!current || current.trainers[index]?.name !== snapshot?.trainer) return;
+  const first = !current.sessions[index].assistant;
+  current.sessions[index].assistant = snapshot;
+  assistantPanel?.updateAccount(index, snapshot, current);
+  if (first) syncAssistantHistory(index);
+});
+events.listen('deck-assistant-history', ({payload: [index, history, trainer, rows]}) => {
+  assistantPanel?.ingest(index, trainer, rows, history);
+});
 events.listen('deck-market-history', ({payload: [history, index, entries]}) => {
   if (!current) return;
   current[history][index] = entries;
@@ -719,6 +771,7 @@ events.listen('deck-market-history', ({payload: [history, index, entries]}) => {
 function applySystemUpdate([index, connection, entry, generation]) {
   if (!current || generation !== current.system_log_generation) return;
   current.connections[index] = connection;
+  assistantPanel?.updateAccount(index, current.sessions[index].assistant, current);
   renderGlobalEvent();
   renderSeasonalDay();
   if (!current.system_log.some(prior => prior.account === entry.account && prior.kind === entry.kind
@@ -757,6 +810,7 @@ async function startDeck() {
   if (await run(() => invoke('get_deck'))) {
     startup.hidden = true;
     document.body.classList.remove('deck-starting');
+    if (localStorage.getItem('idledeck.market-assistant.used')) void syncAssistant().catch(() => {});
   } else {
     startupMessage.textContent = 'Não foi possível abrir o painel. ' + status.textContent;
     retry.hidden = false;
