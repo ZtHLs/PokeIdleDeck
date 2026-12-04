@@ -11,6 +11,7 @@ const MARKET_LIMIT: usize = 120;
 pub struct Trainer {
     pub name: String,
     pub level: u32,
+    pub start_level: u32,
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -59,6 +60,7 @@ pub struct Session {
     pub optimized: bool,
     pub catch_running: bool,
     pub rotom_running: Option<bool>,
+    pub assistant: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -103,7 +105,7 @@ impl Session {
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum EventKind { ShinySeen, ShinyCaptured, Capture, OutlandDrop }
+enum EventKind { ShinySeen, ShinyCaptured, ShinyMissed, Capture, OutlandDrop }
 
 impl EventKind {
     fn excluded_from_journal(self, map: Option<&str>) -> bool {
@@ -134,6 +136,7 @@ impl Entry {
         let title = match self.event {
             EventKind::ShinySeen => "Shiny avistado",
             EventKind::ShinyCaptured => "Shiny capturado",
+            EventKind::ShinyMissed => "Shiny não capturado",
             EventKind::Capture => "Captura",
             EventKind::OutlandDrop => "Drop raro da Outland",
         };
@@ -154,6 +157,11 @@ impl Entry {
             details.push(format!("Nota {score:.3}").replace('.', ","));
         }
         super::activity_toast::Toast {
+            category: match self.event {
+                EventKind::ShinySeen | EventKind::ShinyCaptured | EventKind::ShinyMissed => Some(super::activity_toast::Category::Shiny),
+                EventKind::Capture => Some(super::activity_toast::Category::Capture),
+                EventKind::OutlandDrop => None,
+            },
             account: self.account,
             title,
             detail: details.join(" · "),
@@ -175,6 +183,7 @@ struct Transaction {
     item: String,
     level: Option<u32>,
     pokemon_id: Option<u32>,
+    species_id: Option<u32>,
     item_id: Option<u32>,
     instance_id: Option<u32>,
     quantity: Option<u32>,
@@ -288,13 +297,15 @@ enum Report {
     Catch { running: bool },
     Balances { balances: Balances },
     Rotom { running: bool },
+    Assistant { snapshot: serde_json::Value },
+    Purchase { item: Option<String>, quantity: Option<u32> },
     Sale { item: Option<String>, price: Option<u64>, currency: Currency },
     GlobalEvent { event: Option<GlobalEvent> },
     SeasonalDay { day: Option<SeasonalDay> },
     ActivePokemon { pokemon: Option<ActivePokemon> },
     MarketHistory { history: MarketHistory, trainer: String, rows: Vec<Transaction> },
     Event {
-        event: EventKind, trainer: Option<Trainer>, pokemon: Option<String>, level: Option<u32>, visual: Option<String>,
+        event: EventKind, pokemon: Option<String>, level: Option<u32>, visual: Option<String>,
         hunt: Option<String>, map: Option<String>, score: Option<f64>,
         item: Option<String>, quantity: Option<u32>, timestamp: Option<u64>,
     },
@@ -365,7 +376,8 @@ fn report(app: &AppHandle, account: usize, report: Report) {
         Report::Trainer { name, level } => {
             let name = name.trim();
             if name.is_empty() || name.len() > 96 || level == 0 { return; }
-            let trainer = Trainer { name: name.to_owned(), level };
+            let start_level = *deck.trainer_start_levels.entry(name.to_owned()).or_insert(level);
+            let trainer = Trainer { name: name.to_owned(), level, start_level };
             if deck.trainers[account].as_ref() == Some(&trainer) { return; }
             let first_login = deck.trainers[account].as_ref().map(|prior| &prior.name) != Some(&trainer.name);
             let cleared_balances = if first_login && deck.sessions[account].balances.take().is_some() {
@@ -469,6 +481,30 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             drop(deck);
             notify(app, "deck-session", (account, session));
         }
+        Report::Assistant { snapshot } => {
+            let Some(trainer) = deck.trainers[account].as_ref() else { return; };
+            if snapshot["trainer"].as_str() != Some(trainer.name.as_str()) || !snapshot["trainer_id"].is_u64() { return; }
+            deck.sessions[account].assistant = Some(snapshot.clone());
+            drop(deck);
+            notify(app, "deck-assistant-session", (account, snapshot));
+        }
+        Report::Purchase { item, quantity } => {
+            let Some(trainer) = deck.trainers[account].as_ref() else { return; };
+            let item = short(item).unwrap_or_else(|| "Compra confirmada pelo jogo".to_owned());
+            let detail = quantity.filter(|n| *n > 1).map_or_else(|| item.clone(), |n| format!("{n} unidades · {item}"));
+            let toast = super::activity_toast::Toast {
+                category: Some(super::activity_toast::Category::Purchases),
+                account,
+                title: "Compra no mercado",
+                detail,
+                identity: format!("{} · NV {}", trainer.name, trainer.level),
+                map: None,
+                hunt: None,
+                positive: true,
+            };
+            drop(deck);
+            super::activity_toast::enqueue(app, toast);
+        }
         Report::Sale { item, price, currency } => {
             let Some(trainer) = &deck.trainers[account] else { return; };
             let item = short(item).unwrap_or_else(|| "Mercado da Comunidade".to_owned());
@@ -482,6 +518,7 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             };
             let toast = super::activity_toast::Toast {
                 account,
+                category: Some(super::activity_toast::Category::Sales),
                 title: "Venda no mercado",
                 detail,
                 identity: format!("{} · NV {}", trainer.name, trainer.level),
@@ -495,6 +532,7 @@ fn report(app: &AppHandle, account: usize, report: Report) {
         Report::MarketHistory { history, trainer, rows } => {
             if deck.trainers[account].as_ref().map(|player| player.name.as_str()) != Some(trainer.as_str()) { return; }
             let now = super::system_log::now();
+            let mut assistant_rows = Vec::new();
             let entries = match history {
                 MarketHistory::Sales => &mut deck.sales[account],
                 MarketHistory::Purchases => &mut deck.purchases[account],
@@ -513,17 +551,22 @@ fn report(app: &AppHandle, account: usize, report: Report) {
                 if let Some(index) = existing {
                     let previous = &entries[index].transaction;
                     transaction.pokemon_id = transaction.pokemon_id.or(previous.pokemon_id);
+                    transaction.species_id = transaction.species_id.or(previous.species_id);
                     transaction.item_id = transaction.item_id.or(previous.item_id);
                     transaction.instance_id = transaction.instance_id.or(previous.instance_id);
                     transaction.quantity = transaction.quantity.or(previous.quantity);
                     transaction.unit_price = transaction.unit_price.or(previous.unit_price);
                 }
+                assistant_rows.push(transaction.clone());
                 let entry = MarketEntry { trainer: trainer.clone(), transaction };
                 if let Some(index) = existing {
                     if entries[index] == entry { continue; }
                     entries[index] = entry;
                 } else { entries.push(entry); }
                 changed = true;
+            }
+            if !assistant_rows.is_empty() {
+                notify(app, "deck-assistant-history", (account, history, &trainer, assistant_rows));
             }
             if changed {
                 entries.sort_by_key(|entry| std::cmp::Reverse(entry.transaction.timestamp));
@@ -533,20 +576,18 @@ fn report(app: &AppHandle, account: usize, report: Report) {
                 notify(app, "deck-market-history", (history, account, update));
             }
         }
-        Report::Event { event, trainer, pokemon, level, hunt, map, score, item, visual, quantity, timestamp } => {
+        Report::Event { event, pokemon, level, hunt, map, score, item, visual, quantity, timestamp } => {
             if event.excluded_from_journal(map.as_deref().or(deck.sessions[account].map.as_deref())) { return; }
             let pokemon = short(pokemon);
             let item = short(item);
             let score = score.filter(|score| score.is_finite() && (0.0..=10.0).contains(score));
             match event {
                 EventKind::OutlandDrop if item.is_none() => return,
-                EventKind::Capture if pokemon.is_none() || !score.is_some_and(|score| score > 3.5) => return,
-                EventKind::ShinySeen | EventKind::ShinyCaptured if pokemon.is_none() => return,
+                EventKind::Capture if pokemon.is_none() || !score.is_some_and(|score| score >= 3.5) => return,
+                EventKind::ShinySeen | EventKind::ShinyCaptured | EventKind::ShinyMissed if pokemon.is_none() => return,
                 _ => {}
             }
-            let trainer = trainer.filter(|trainer| trainer.level > 0 && !trainer.name.trim().is_empty()
-                && trainer.name.len() <= 96).or_else(|| deck.trainers[account].clone());
-            let Some(trainer) = trainer else { return; };
+            let Some(trainer) = deck.trainers[account].clone() else { return; };
             let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
             let timestamp = timestamp.filter(|time| (now.saturating_sub(60_000)..=now).contains(time)).unwrap_or(now);
             let entry = Entry {
@@ -609,7 +650,8 @@ fn listen_source(app: &AppHandle, view: &Webview, account: usize, cockpit: Optio
             }
             if raw.len() <= 1024 || (raw.len() <= 65_536 && raw.starts_with("{\"kind\":\"market_history\","))
                 || (raw.len() <= 28_672 && raw.starts_with("{\"kind\":\"active_pokemon\","))
-                || (raw.len() <= 28_672 && raw.starts_with("{\"kind\":\"event\",")) {
+                || (raw.len() <= 28_672 && raw.starts_with("{\"kind\":\"event\","))
+                || (raw.len() <= 65_536 && raw.starts_with("{\"kind\":\"assistant\",")) {
                 if let Ok(update) = serde_json::from_str(raw) {
                     if matches!(update, Report::Rotom { .. }) == cockpit.is_some() { report(&app, account, update); }
                 }

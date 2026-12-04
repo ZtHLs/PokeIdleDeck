@@ -78,8 +78,8 @@ h2 { margin: 0; font-size: 23px; letter-spacing: -.025em; }
 .market-table tbody tr:hover { background: #202e45; }
 .market-table tbody tr:last-child td { border-bottom: 0; }
 .market-table :is(th,td):first-child { width: 100%; text-align: left; white-space: normal; }
-.market-table :is(th,td):last-child { text-align: left; white-space: normal; }
 .market-target { font-weight: 700; }
+.market-table :is(th,td):last-child { text-align: left; white-space: normal; }
 .market-sell { color: var(--green); }
 .market-wait { color: var(--gold); }
 .market-neutral { color: var(--muted); }
@@ -114,14 +114,34 @@ button.market-item-label:hover { color: var(--green); }
 .pokemon-market-price p { margin: 4px 0; font-size: 12px; color: var(--muted); }
 .pokemon-market-price strong { color: var(--green); font-size: 17px; font-variant-numeric: tabular-nums; }
 .pokemon-market-price button { margin: 3px 0 0; }
-#pokemon-market-comparables { width: min(960px, calc(100% - 24px)); max-height: calc(100dvh - 24px); padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: #151e30; color: inherit; }
+#pokemon-market-comparables { width: calc(100% - 16px); max-width: 1500px; max-height: calc(100dvh - 16px); padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: #151e30; color: inherit; }
 #pokemon-market-comparables::backdrop { background: rgb(8 13 22 / 75%); }
 .pokemon-market-dialog-heading, .pokemon-market-sales-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .pokemon-market-dialog-heading { justify-content: space-between; margin-bottom: 8px; }
 .pokemon-market-dialog-heading h3 { margin: 0; font-size: 16px; }
 .pokemon-market-sales-filters { margin-bottom: 6px; }
 #pokemon-market-sales-status { margin: 8px 0; }
-#pokemon-market-sales-panel .pokemon-market-table { max-height: min(55dvh, 520px); }
+#pokemon-market-sales-panel .pokemon-market-table { max-height: calc(100dvh - 175px); }
+#pokemon-market-sales-panel td, #pokemon-market-sales-panel th { white-space: normal; text-align: left; }
+#pokemon-market-sales-panel table { table-layout: auto; }
+@media (max-width: 850px) {
+  #pokemon-market-sales-panel table, #pokemon-market-sales-panel tbody { display: block; }
+  #pokemon-market-sales-panel thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #pokemon-market-sales-panel tr { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); padding: 6px; }
+  #pokemon-market-sales-panel td { width: auto; border: 0; overflow-wrap: anywhere; }
+  #pokemon-market-sales-panel td::before { content: attr(data-label); display: block; color: var(--muted); font-size: 11px; }
+}
+#market-assistant h3 { margin: 10px 0 5px; }
+#market-assistant p { margin: 6px 0; color: var(--muted); }
+#assistant-rule, .assistant-controls, .assistant-table form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+#assistant-rule label, .assistant-table form label { display: grid; gap: 4px; font-size: 12px; }
+#assistant-rule input, .assistant-table input { width: 112px; min-width: 0; font: inherit; color: inherit; background: #151e30; border: 1px solid var(--border); padding: 5px; border-radius: 5px; }
+#assistant-target { max-width: min(100%, 480px); }
+.assistant-table td, .assistant-table th { white-space: normal; text-align: left; }
+.assistant-table :is(th,td):first-child { width: auto; }
+.assistant-table details { margin: 4px 0; }
+#activity-notifications summary { cursor: pointer; }
+#activity-notifications fieldset { display: grid; gap: 4px; margin: 5px 0 0; }
 .pokemon-market-table { max-height: 240px; }
 .pokemon-market-table :is(th,td):first-child { width: auto; white-space: nowrap; }
 .pokemon-market-table :is(th,td):last-child { text-align: right; white-space: nowrap; }

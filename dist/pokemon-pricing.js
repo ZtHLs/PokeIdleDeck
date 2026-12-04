@@ -4,97 +4,136 @@ const date = new Intl.DateTimeFormat('pt-BR', {day: '2-digit', month: '2-digit',
 const currencies = {orb: 'Gemas', gold: 'Coins'};
 const findText = text => String(text ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
 
-const attributes = [
-  ['level', 10, 3.5], ['score', 0.3, 3.5], ['power', 1, 1],
-  ['potential', 0.5, 0.6], ['quality', 0.15, 0.4], ['iv', 12, 0.3],
-  ['refinement', 3, 0.4], ['aoe', 1, 0.4], ['zMove', 1, 0.3],
-];
-const primaryAttributes = ['level', 'score'];
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+const has = Number.isFinite;
+const delta = (a, b, field) => has(a[field]) && has(b[field]) ? a[field] - b[field] : undefined;
+const combatDelta = (a, b, field) => a[field] > 0 && b[field] > 0
+  ? Math.log(a[field] / b[field]) : undefined;
+const levelDelta = (a, b) => a.level > 0 && b.level > 0
+  ? Math.log1p(a.level / 200) - Math.log1p(b.level / 200) : undefined;
 
-function priceAdjustment(owned, sale, sharedFields, clearlySuperior) {
-  let adjustment = 0;
-  if (sharedFields.has('level')) {
-    adjustment += Math.log((owned.level + 20) / (sale.level + 20));
+function quantile(rows, fraction) {
+  const sorted = [...rows].sort((a, b) => a.value - b.value);
+  const target = fraction * sorted.reduce((sum, row) => sum + row.weight, 0);
+  let offset = 0;
+  let previous;
+  for (const row of sorted) {
+    const center = offset + row.weight / 2;
+    if (center >= target) {
+      if (!previous) return row.value;
+      const portion = (target - previous.center) / (center - previous.center);
+      return previous.value + portion * (row.value - previous.value);
+    }
+    previous = {center, value: row.value};
+    offset += row.weight;
   }
-  if (sharedFields.has('score')) adjustment += Math.log(1.3) * (owned.score - sale.score) / 0.5;
-  if (sharedFields.has('power')) {
-    const powerAdjustment = Math.log(1.12) * (owned.power - sale.power);
-    adjustment += clearlySuperior ? Math.max(-0.25 * adjustment, powerAdjustment) : powerAdjustment;
-  }
-  return Math.exp(Math.max(-Math.log(4), Math.min(Math.log(clearlySuperior ? 6 : 4), adjustment)));
+  return previous?.value;
 }
 
-function compare(owned, sale) {
-  const sharedFields = new Set(attributes.filter(([field]) => Number.isFinite(owned[field])
-    && Number.isFinite(sale[field])).map(([field]) => field));
-  const shared = primaryAttributes.filter(field => sharedFields.has(field)).length;
-  let distance = 0;
-  let close = shared === primaryAttributes.length;
-  let better = false;
-  let worse = false;
-  for (const [field, step, importance] of attributes) {
-    if (!sharedFields.has(field) || (field === 'potential' && sharedFields.has('score'))) continue;
-    const tolerance = field === 'level' ? Math.max(step, Math.max(owned.level, sale.level) * 0.1) : step;
-    const diff = (owned[field] - sale[field]) / tolerance;
-    if (primaryAttributes.includes(field) && Math.abs(diff) > 1 + 1e-9) close = false;
-    distance += Math.min(4, Math.abs(diff)) * importance;
-    better ||= diff >= 1;
-    worse ||= diff <= -1;
+function marketSlopes(sold, now) {
+  const close = sold.filter(row => row.sameSpecies && row.compatible && has(row.score) && has(row.level)).slice(0, 48);
+  const scorePairs = [];
+  const levelPairs = [];
+  for (const [index, first] of close.entries()) {
+    for (const second of close.slice(index + 1)) {
+      if (first.power !== second.power || first.aoe !== second.aoe || first.zMove !== second.zMove
+        || Math.abs(delta(first, second, 'refinement') ?? 0) > 2) continue;
+      const score = first.score - second.score;
+      const level = levelDelta(first, second);
+      const price = first.logPrice - second.logPrice;
+      const weight = Math.exp(-(now - second.time) / (45 * day) - (first.time - second.time) / (21 * day));
+      if (Math.abs(level) <= 0.12 && Math.abs(score) >= 0.2) scorePairs.push({value: price / score, weight});
+      if (Math.abs(score) <= 0.12 && Math.abs(level) >= 0.15) levelPairs.push({value: price / level, weight});
+    }
   }
-  const clearlySuperior = shared === primaryAttributes.length && !close
-    && owned.level >= sale.level && owned.score >= sale.score;
-  return {
-    distance, shared, close, clearlySuperior, adjustment: priceAdjustment(owned, sale, sharedFields, clearlySuperior),
-    comparison: shared < 2 ? 'Ficha incompleta' : better && worse ? 'Atributos mistos'
-      : better ? 'O seu é superior' : worse ? 'O seu é inferior' : 'Semelhante',
+  const blend = (pairs, initial, maximum) => {
+    if (pairs.length < 3 || close.length < 5) return initial;
+    const share = Math.min(0.8, (close.length - 3) / (close.length + 4));
+    return initial * (1 - share) + clamp(quantile(pairs, 0.5), 0, maximum) * share;
   };
+  return {score: blend(scorePairs, 0.42, 1.2), level: blend(levelPairs, 0.38, 1.25)};
 }
 
-function weightedQuantile(rows, total, fraction) {
-  let accumulated = 0;
-  for (const row of rows) {
-    accumulated += row.weight;
-    if (accumulated >= total * fraction) return row.adjustedPrice;
-  }
-  return rows.at(-1)?.adjustedPrice;
+function compare(owned, row, slopes) {
+  const score = delta(owned, row, 'score');
+  const level = levelDelta(owned, row);
+  const power = delta(owned, row, 'power');
+  const potential = delta(owned, row, 'potential');
+  const quality = delta(owned, row, 'quality');
+  const iv = delta(owned, row, 'iv');
+  const refinement = delta(owned, row, 'refinement');
+  const aoe = delta(owned, row, 'aoe');
+  const zMove = delta(owned, row, 'zMove');
+  const pvp = combatDelta(owned, row, 'pvpPower');
+  const pve = combatDelta(owned, row, 'pvePower');
+
+  const scoreImpact = clamp((score ?? 0) * slopes.score, -1.5, 1.5);
+  const levelImpact = clamp((level ?? 0) * slopes.level, -1.4, 1.4);
+  const traits = has(score) ? (power ?? 0) * 0.07 : (power ?? 0) * 0.15
+    + (quality ?? 0) * 0.42 + (iv ?? 0) * 0.003;
+  const potentialImpact = clamp(((potential ?? score ?? 0) - (score ?? 0)) * 0.12, -0.28, 0.28);
+  const investment = clamp((refinement ?? 0) * 0.018, -0.3, 0.3) + (aoe ?? 0) * 0.13 + (zMove ?? 0) * 0.12;
+  const pvpImpact = clamp((pvp ?? 0) * 0.18, -0.3, 0.3);
+  const pveImpact = clamp((pve ?? 0) * 0.16, -0.3, 0.3);
+  const adjustment = clamp(scoreImpact + levelImpact + traits + potentialImpact + investment + pvpImpact + pveImpact, -2.1, 2.1);
+  const distance = Math.abs(score ?? 0.65) * 2.8 + Math.abs(level ?? 0.55) * 2.8 + Math.abs(power ?? 0.4) * 0.55
+    + Math.abs(quality ?? 0) * 0.4 + Math.abs(iv ?? 0) / 125 + Math.abs(investment)
+    + Math.min(2, Math.abs(pvp ?? 0)) * 0.55 + Math.min(2, Math.abs(pve ?? 0)) * 0.48;
+  const impacts = [scoreImpact, levelImpact, traits, potentialImpact, investment, pvpImpact, pveImpact];
+  const comparison = !has(score) || !has(level) ? 'Ficha incompleta'
+    : impacts.some(impact => impact > 0.08) && impacts.some(impact => impact < -0.08) ? 'Atributos mistos'
+    : adjustment > 0.08 ? 'Seu Pokémon é superior' : adjustment < -0.08 ? 'Seu Pokémon é inferior' : 'Semelhante';
+  return {distance, comparison, adjustment, impacts};
 }
 
-export function estimatePokemonPrice(owned, sales, currency, now = Date.now()) {
-  const rows = sales.filter(sale => sale.currency === currency && Number.isSafeInteger(sale.price)
-    && sale.price > 0 && Number.isFinite(sale.time) && sale.time <= now && sale.time >= now - 90 * day)
-    .map(sale => {
-      const comparison = compare(owned, sale);
-      const age = (now - sale.time) / day;
-      const coverage = [0.05, 0.25, 1][comparison.shared];
-      const weight = coverage * Math.exp(-comparison.distance / 5 - age / 14);
-      const adjustedPrice = Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.round(sale.price * comparison.adjustment)));
-      return {...sale, ...comparison, adjustedPrice, weight, age};
-    })
-    .sort((a, b) => b.time - a.time);
-  const count = rows.length;
-  if (!count) return {rows, count};
-  const close = rows.filter(row => row.close);
-  const recent = close.filter(row => row.age <= 30);
-  const sample = recent.length >= 3 ? recent : close.length >= 3 ? close : rows;
-  const ordered = [...sample].sort((a, b) => b.weight - a.weight).slice(0, 24)
-    .sort((a, b) => a.adjustedPrice - b.adjustedPrice);
-  const weight = ordered.reduce((sum, row) => sum + row.weight, 0);
-  const effective = weight ** 2 / ordered.reduce((sum, row) => sum + row.weight ** 2, 0);
-  const quantile = fraction => weightedQuantile(ordered, weight, fraction);
-  const periodMedian = (start, end) => {
-    const period = ordered.filter(row => row.close && row.age >= start && row.age < end);
-    return period.length >= 3 ? weightedQuantile(period, period.reduce((sum, row) => sum + row.weight, 0), 0.5) : null;
-  };
-  const lastWeek = periodMedian(0, 7);
-  const previousWeek = periodMedian(7, 14);
-  const trend = lastWeek && previousWeek ? (lastWeek - previousWeek) / previousWeek : null;
-  const extrapolated = ordered.every(row => row.clearlySuperior);
-  return {
-    rows, count, used: ordered.length, suggested: quantile(0.5),
-    low: quantile(0.25), high: quantile(0.75), trend,
-    extrapolated, limited: sample !== recent || effective < 5,
-  };
+export function estimatePokemonPrice(owned, sales, currency, {listings = [], bounds = {}, now = Date.now(), minimum} = {}) {
+  const validPrice = row => row.currency === currency && Number.isSafeInteger(row.price) && row.price > 0;
+  const inRange = (value, min, max) => min != null && has(value) && value >= min && value <= max;
+  const sameSpecies = row => row.sameSpecies ?? (owned.speciesId != null && row.speciesId != null
+    ? owned.speciesId === row.speciesId : !row.name || findText(owned.name) === findText(row.name));
+  const classify = row => ({...row, sameSpecies: sameSpecies(row), logPrice: Math.log(row.price),
+    compatible: Boolean(owned.shiny) === Boolean(row.shiny) && (owned.power === 5) === (row.power === 5)
+      && (!owned.rarity || !row.rarity || owned.rarity === row.rarity)});
+  const sold = sales.filter(row => validPrice(row) && has(row.time) && row.time <= now && row.time >= now - 90 * day)
+    .map(classify).sort((a, b) => b.time - a.time);
+  const active = listings.filter(validPrice).map(row => classify({...row, active: true})).filter(row => row.sameSpecies
+    || inRange(row.score, bounds.notaMin, bounds.notaMax) || inRange(row.level, bounds.nivelMin, bounds.nivelMax));
+  const slopes = marketSlopes(sold, now);
+  const rows = [...active, ...sold].map(row => {
+    const {distance, comparison, adjustment, impacts} = compare(owned, row, slopes);
+    const time = row.active ? row.listedAt : row.time;
+    const age = has(time) ? Math.max(0, now - time) / day : 0;
+    const weight = Math.exp(-distance - age / 42) * (row.active ? 0.4 : 1);
+    return {...row, comparison, weight, distance, impacts, adjusted: row.logPrice + adjustment};
+  });
+  const matching = rows.filter(row => row.sameSpecies && row.compatible);
+  const indirect = !matching.length;
+  const candidates = indirect ? rows.filter(row => row.active && row.compatible && has(row.score) && has(row.level)) : matching;
+  const sample = candidates.sort((a, b) => b.weight - a.weight).slice(0, 36);
+  const soldCount = sample.filter(row => !row.active).length;
+  const activeCount = sample.length - soldCount;
+  const result = {rows, soldCount, activeCount, indirect, sample: new Set(sample)};
+  if (!sample.length) return result;
+  const distribution = field => sample.map(row => ({value: row[field], weight: row.weight}));
+  const prices = distribution('adjusted');
+  const center = quantile(prices, 0.5);
+  const base = quantile(distribution('logPrice'), 0.5);
+  const sumWeight = sample.reduce((sum, row) => sum + row.weight, 0);
+  const effective = sumWeight ** 2 / sample.reduce((sum, row) => sum + row.weight ** 2, 0);
+  const averageDistance = sample.reduce((sum, row) => sum + row.weight * row.distance, 0) / sumWeight;
+  const spread = Math.max(0.09, (quantile(prices, 0.8) - quantile(prices, 0.2)) / 2,
+    (indirect ? 0.32 : 0.16) / Math.sqrt(effective) + (soldCount ? 0 : 0.13) + Math.min(0.25, averageDistance * 0.04));
+  const amount = value => Math.max(minimum ?? 1, Math.min(Number.MAX_SAFE_INTEGER, Math.round(Math.exp(value))));
+  const confidence = indirect || soldCount < 2 || effective < 2 || spread > 0.4 || averageDistance > 2.5 ? 'Baixa'
+    : soldCount >= 4 && effective >= 4 && spread <= 0.23 && averageDistance <= 1.25 ? 'Alta' : 'Moderada';
+  const factors = ['Nota', 'Nível', 'Potência, qualidade e IV', 'Potencial', 'Refino e golpes', 'Poder PvP', 'Poder PvE']
+    .map((name, i) => ({name, impact: sample.reduce((sum, row) => sum + row.weight * row.impacts[i], 0) / sumWeight}))
+    .filter(({impact}) => Math.abs(impact) >= 0.015)
+    .sort((a, b) => Math.abs(b.impact) - Math.abs(a.impact));
+  return {...result, suggested: amount(center), base: amount(base), lower: amount(center - spread),
+    upper: amount(center + spread), confidence, factors};
 }
+
 
 function text(parent, tag, value) {
   const element = document.createElement(tag);
@@ -132,6 +171,8 @@ export function createPokemonPricing(get, invoke, events, purchases) {
   const salesContent = get('pokemon-market-sales-content');
   const currency = get('pokemon-market-currency');
   const salesSort = get('pokemon-market-sales-sort');
+  const salesSource = get('pokemon-market-sales-source');
+  const salesSpecies = get('pokemon-market-sales-species');
   const salesPeriod = get('pokemon-market-sales-period');
   const salesMinScore = get('pokemon-market-sales-min-score');
   const salesMinLevel = get('pokemon-market-sales-min-level');
@@ -142,6 +183,7 @@ export function createPokemonPricing(get, invoke, events, purchases) {
   let pokemon = [];
   let estimates;
   let incomplete;
+  let listingsIncomplete;
   let currentReply;
   let listening;
   let selectionId;
@@ -271,37 +313,84 @@ export function createPokemonPricing(get, invoke, events, purchases) {
   function renderSales() {
     if (!estimates) return;
     const key = currency.value;
+    const estimate = estimates[key];
+    const source = salesSource.value;
+    const showListings = source !== 'sold';
+    const showSales = source !== 'active';
+    salesPeriod.hidden = !showSales;
+    salesSort.options[0].text = source === 'all' ? 'Anúncios e vendas recentes'
+      : showListings ? 'Anúncios recentes' : 'Vendas recentes';
+    const headers = ['Origem', 'Pokémon',
+      ...(showListings ? ['Preço atual', 'Data do anúncio'] : []),
+      ...(showSales ? ['Preço de venda', 'Data da venda'] : []),
+      'Nota (Δ)', 'Nível (Δ)', 'Poder PvP', 'Poder PvE', 'Atributos', 'Comparação'];
+    const heading = get('pokemon-market-columns');
+    heading.replaceChildren();
+    for (const name of headers) {
+      const cell = text(heading, 'th', name);
+      cell.scope = 'col';
+    }
     const cutoff = Date.now() - Number(salesPeriod.value) * day;
     const minimumScore = salesMinScore.valueAsNumber;
     const minimumLevel = salesMinLevel.valueAsNumber;
-    const visible = estimates[key].rows.filter(row => row.time >= cutoff
+    const visible = estimate.rows.filter(row => (row.active || row.time >= cutoff)
+      && (salesSource.value !== 'active' || row.active)
+      && (salesSource.value !== 'sold' || !row.active)
+      && (salesSpecies.value !== 'other' || !row.sameSpecies)
+      && (salesSpecies.value !== 'same' || row.sameSpecies)
       && (!Number.isFinite(minimumScore) || (Number.isFinite(row.score) && row.score >= minimumScore))
       && (!Number.isFinite(minimumLevel) || (Number.isFinite(row.level) && row.level >= minimumLevel)));
     const sorters = {
+      similar: (a, b) => b.weight - a.weight,
       score: (a, b) => (b.score ?? -1) - (a.score ?? -1),
       'price-high': (a, b) => b.price - a.price,
       'price-low': (a, b) => a.price - b.price,
     };
+    const recent = (a, b) => (b.time ?? b.listedAt ?? 0) - (a.time ?? a.listedAt ?? 0);
     const order = sorters[salesSort.value];
-    if (order) visible.sort((a, b) => order(a, b) || b.time - a.time);
+    visible.sort(order ? (a, b) => order(a, b) || recent(a, b) : recent);
     const fragment = document.createDocumentFragment();
+    const difference = (value, target) => {
+      if (!has(value) || !has(target)) return format(value);
+      const change = Math.round((value - target) * 1000) / 1000;
+      return format(value) + ' (' + (change > 0 ? '+' : '') + format(change) + ')';
+    };
     for (const sale of visible) {
       const row = document.createElement('tr');
-      for (const value of [date.format(sale.time), format(sale.price), format(sale.adjustedPrice), format(sale.score), format(sale.level),
-        sale.power == null ? '—' : 'P' + sale.power, format(sale.potential), format(sale.quality), format(sale.iv), sale.comparison]) {
-        row.insertCell().textContent = value;
-      }
+      const origin = sale.active ? 'Anúncio ativo' : 'Venda concluída';
+      const price = format(sale.price);
+      const upgrades = [sale.refinement > 0 ? '+' + sale.refinement : '', sale.aoe ? 'AoE' : '',
+        sale.zMove ? 'Z-Move' : ''].filter(Boolean).join(' · ');
+      const comparison = sale.compatible ? sale.comparison : 'Raridade diferente';
+      const attributes = [sale.power == null ? '' : 'P' + sale.power,
+        has(sale.potential) ? 'Pot. ' + format(sale.potential) : '',
+        has(sale.quality) ? 'Qual. ' + format(sale.quality) : '',
+        has(sale.iv) ? 'IV ' + format(sale.iv) : '', upgrades].filter(Boolean).join(' · ');
+      const values = [origin, (sale.name || '—') + (sale.shiny ? ' ✨' : ''),
+        ...(showListings ? [sale.active ? price : '—',
+          sale.active && has(sale.listedAt) ? date.format(sale.listedAt) : '—'] : []),
+        ...(showSales ? [sale.active ? '—' : price, sale.active ? '—' : date.format(sale.time)] : []),
+        difference(sale.score, estimate.profile.score), difference(sale.level, estimate.profile.level),
+        format(sale.pvpPower), format(sale.pvePower), attributes || '—',
+        comparison + (estimate.sample.has(sale) ? ' · Usado na estimativa' : '')];
+      values.forEach((value, index) => {
+        const cell = row.insertCell();
+        cell.dataset.label = headers[index];
+        cell.textContent = value;
+      });
       fragment.append(row);
     }
     rows.replaceChildren(fragment);
-    get('pokemon-market-comparison-note').textContent = visible.length
-      ? format(visible.length) + (visible.length === 1 ? ' venda' : ' vendas') + (incomplete.has(key) ? ' · consulta parcial' : '')
-      : incomplete.has(key) ? 'Histórico incompleto para esta moeda.' : 'Nenhuma venda nos filtros selecionados.';
+    const partial = (salesSource.value !== 'active' && incomplete.has(key))
+      || (salesSource.value !== 'sold' && listingsIncomplete);
+    get('pokemon-market-comparison-note').textContent = (visible.length
+      ? format(visible.length) + (visible.length === 1 ? ' registro' : ' registros')
+      : 'Nenhum registro nos filtros selecionados.') + (partial ? ' · consulta parcial' : '');
   }
 
   function renderQuote(reply, scroll = true) {
     currentReply = reply;
-    const {profile, sales} = reply;
+    const {profile, sales, listings, bounds, rules} = reply;
     const source = pokemon.find(entry => entry.id === profile.id);
     const pricingProfile = {...profile, level: profile.level ?? source?.level, score: profile.score ?? source?.score};
     const purchase = purchases().find(entry => entry.pokemon_id === profile.id);
@@ -313,6 +402,8 @@ export function createPokemonPricing(get, invoke, events, purchases) {
     get('pokemon-market-name').textContent = profile.nickname ? profile.nickname + ' · ' + name : name;
     get('pokemon-market-meta').textContent = [profile.location ?? source?.location, 'Nv. ' + format(pricingProfile.level),
       profile.power == null ? '' : 'P' + profile.power,
+      has(profile.pvpPower) ? 'PvP ' + format(profile.pvpPower) : '',
+      has(profile.pvePower) ? 'PvE ' + format(profile.pvePower) : '',
       pricingProfile.score == null ? '' : 'Nota ' + format(pricingProfile.score),
       profile.potential == null ? '' : 'Potencial ' + format(profile.potential),
       profile.quality == null ? '' : 'Qual. ' + format(profile.quality),
@@ -326,11 +417,19 @@ export function createPokemonPricing(get, invoke, events, purchases) {
     prices.replaceChildren();
     estimates = {};
     incomplete = new Set(reply.incomplete ?? []);
+    listingsIncomplete = reply.listingsIncomplete;
+    const range = [];
+    if (bounds?.notaMin != null) range.push('Nota ' + format(bounds.notaMin) + '–' + format(bounds.notaMax));
+    if (bounds?.nivelMin != null) range.push('Nv. ' + format(bounds.nivelMin) + '–' + format(bounds.nivelMax));
+    const rangeLabel = get('pokemon-market-range');
+    rangeLabel.textContent = range.length ? 'Outras espécies com ' + range.join(' ou ') : '';
+    rangeLabel.hidden = !range.length;
     for (const [key, label] of Object.entries(currencies)) {
       const gemsOnly = key === 'gold' && profile.gemsOnly;
-      const estimate = estimatePokemonPrice(pricingProfile, sales, key);
+      const minimum = key === 'gold' ? rules?.goldMinimum : rules?.orbMinimum;
+      const estimate = estimatePokemonPrice(pricingProfile, sales, key, {listings, bounds, minimum});
+      estimate.profile = pricingProfile;
       estimates[key] = estimate;
-      const matchingPurchase = purchase?.currency === (key === 'gold' ? 'coins' : 'gems') ? purchase : null;
       const box = document.createElement('section');
       box.className = 'pokemon-market-price';
       text(box, 'h3', label);
@@ -338,13 +437,16 @@ export function createPokemonPricing(get, invoke, events, purchases) {
         text(box, 'p', 'O jogo aceita anúncios deste Pokémon em Gemas.');
       } else if (estimate.suggested) {
         text(box, 'strong', format(estimate.suggested));
-        text(box, 'p', 'Preço sugerido · ' + estimate.used + (estimate.used === 1 ? ' venda' : ' vendas') + ' na estimativa');
-        if (estimate.low !== estimate.high) text(box, 'p', 'Faixa ajustada ' + format(estimate.low) + '–' + format(estimate.high));
-        if (estimate.extrapolated) text(box, 'p', 'Preço extrapolado · seu Pokémon tem nível e nota superiores ou iguais aos da amostra, com diferença relevante em pelo menos um deles.');
-        if (estimate.trend != null) text(box, 'p', estimate.trend >= 0.1 ? 'Vender na alta · vendas recentes acima da faixa anterior'
-          : estimate.trend <= -0.1 ? 'Mercado na baixa · vale aguardar se puder'
-          : 'Preços recentes estáveis na amostra');
-        else text(box, 'p', 'Poucos dados para avaliar alta ou baixa.');
+        text(box, 'p', 'Preço sugerido para anunciar · Confiança ' + ((incomplete.has(key) || listingsIncomplete)
+          && estimate.confidence === 'Alta' ? 'moderada' : estimate.confidence.toLowerCase()));
+        text(box, 'p', 'Faixa estimada ' + format(estimate.lower) + '–' + format(estimate.upper));
+        const change = Math.round(100 * (estimate.suggested / estimate.base - 1));
+        text(box, 'p', 'Referência do mercado ' + format(estimate.base)
+          + (change ? ' · Ajuste ' + (change > 0 ? '+' : '') + format(change) + '%' : ' · Próximo à referência'));
+        if (estimate.factors.length) text(box, 'p', 'Maiores efeitos · ' + estimate.factors.slice(0, 3)
+          .map(({name, impact}) => name + (impact > 0 ? ' ↑' : ' ↓')).join(' · '));
+        if (estimate.indirect) text(box, 'p', 'Estimativa por anúncios de outras espécies.');
+        if (rules?.dailyFee) text(box, 'p', 'Publicação · ' + format(rules.dailyFee) + ' Coins por dia, além da comissão.');
         const copy = text(box, 'button', 'Copiar preço');
         copy.type = 'button';
         copy.addEventListener('click', async () => {
@@ -355,37 +457,19 @@ export function createPokemonPricing(get, invoke, events, purchases) {
             status.textContent = 'Preço para o anúncio em ' + label + ' — ' + format(estimate.suggested) + '.';
           }
         });
-        if (estimate.limited || incomplete.has(key)) text(box, 'p', 'Estimativa indicativa · confiança baixa');
-      } else if (matchingPurchase) {
-        text(box, 'p', 'Referência da sua compra · ' + format(matchingPurchase.price));
+        text(box, 'p', format(estimate.activeCount) + (estimate.activeCount === 1 ? ' anúncio ativo' : ' anúncios ativos')
+          + ' · ' + format(estimate.soldCount) + (estimate.soldCount === 1 ? ' venda concluída' : ' vendas concluídas'));
       } else {
-        text(box, 'p', incomplete.has(key) ? 'Consulta indisponível. Tente precificar novamente.' : 'Sem vendas comparáveis no histórico consultado.');
+        text(box, 'p', 'Sem referências compatíveis para sugerir um preço.');
       }
-      if (estimate.count) {
-        const highest = estimate.rows.reduce((highest, row) => row.price > highest.price ? row : highest);
-        text(box, 'p', 'Maior venda observada · ' + format(highest.price) + ' · ' + highest.comparison);
-      }
-      if (!gemsOnly && matchingPurchase && estimate.suggested) {
-        const price = estimate.suggested;
-        const fee = reply.goldFeePct;
-        const net = key === 'gold' && Number.isFinite(fee) && fee >= 0 && fee <= 100
-          ? Math.floor(price * (1 - fee / 100)) : null;
-        const margin = (net ?? price) - purchase.price;
-        if (net != null) text(box, 'p', margin > 0 ? 'Revenda com lucro estimado de ' + format(margin) + ' após a taxa.'
-          : margin < 0 ? 'Vale aguardar para revenda · prejuízo estimado de ' + format(-margin) + ' após a taxa.'
-          : 'Empata com o custo de compra após a taxa.');
-        else text(box, 'p', margin > 0 ? 'Acima do custo em ' + format(margin) + ' antes da taxa do mercado.'
-          : margin < 0 ? 'Vale aguardar para revenda · ' + format(-margin) + ' abaixo do custo antes da taxa.'
-          : 'No custo de compra · a taxa do mercado reduz o retorno.');
-      }
-      if (incomplete.has(key) && estimate.count) text(box, 'p', 'Consulta parcial');
+      if (!gemsOnly && (incomplete.has(key) || listingsIncomplete)) text(box, 'p', 'Consulta parcial');
       prices.append(box);
     }
-    if (scroll && !estimates[currency.value].count) currency.value = estimates.orb.count ? 'orb' : 'gold';
+    if (scroll && !estimates[currency.value].rows.length) currency.value = estimates.orb.rows.length ? 'orb' : 'gold';
     salesContent.hidden = false;
     salesStatus.textContent = name;
     renderSales();
-    status.textContent = 'Histórico de vendas concluídas consultado.';
+    status.textContent = 'Anúncios e histórico de vendas consultados.';
     if (scroll && !comparables.open) result.scrollIntoView({block: 'nearest'});
   }
 
@@ -397,7 +481,7 @@ export function createPokemonPricing(get, invoke, events, purchases) {
     salesContent.hidden = true;
     if (index == null) return;
     if (comparables.open) showSalesTab(true, true);
-    setQuoteStatus(pokemonId ? 'Consultando vendas em Gemas e Coins…' : 'Carregando a Equipe e a Coleção…');
+    setQuoteStatus(pokemonId ? 'Consultando anúncios e vendas em Gemas e Coins…' : 'Carregando a Equipe e a Coleção…');
     const task = {index, id: ++sequence};
     request = task;
     task.timeout = setTimeout(() => {
@@ -448,7 +532,7 @@ export function createPokemonPricing(get, invoke, events, purchases) {
     limit += pageSize;
     renderList();
   });
-  for (const filter of [currency, salesSort, salesPeriod]) filter.addEventListener('change', renderSales);
+  for (const filter of [currency, salesSort, salesPeriod, salesSource, salesSpecies]) filter.addEventListener('change', renderSales);
   for (const filter of [salesMinScore, salesMinLevel]) filter.addEventListener('input', renderSales);
   openComparables.addEventListener('click', () => {
     showSalesTab(true);

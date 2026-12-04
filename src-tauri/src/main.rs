@@ -9,7 +9,7 @@ mod system_log;
 mod catalog;
 
 use serde::{Deserialize, Serialize};
-use std::{collections::VecDeque, fs, path::PathBuf, sync::Mutex};
+use std::{collections::{HashMap, VecDeque}, fs, path::PathBuf, sync::Mutex};
 use windows_sys::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMANCE_INFORMATION};
 use tauri::{
     menu::{Menu, MenuItem},
@@ -51,6 +51,7 @@ struct Deck {
     visible: Option<String>,
     resume: Option<activity::Resume>,
     trainers: [Option<activity::Trainer>; COUNT],
+    trainer_start_levels: HashMap<String, u32>,
     sessions: [activity::Session; COUNT],
     journal: VecDeque<activity::Entry>,
     sales: [Vec<activity::MarketEntry>; COUNT],
@@ -342,6 +343,25 @@ fn refresh_market_history(webview: Webview, app: AppHandle, state: State<Mutex<D
 }
 
 #[tauri::command]
+fn assistant_transition(webview: Webview, app: AppHandle, state: State<Mutex<Deck>>, index: usize, trainer_id: u64, active: bool) -> Result<(), String> {
+    require_dashboard(&webview)?;
+    validate_index(index)?;
+    let mut deck = state.lock().map_err(message)?;
+    let session = &deck.sessions[index];
+    if deck.connections[index].connected_at.is_none()
+        || session.assistant.as_ref().and_then(|snapshot| snapshot["trainer_id"].as_u64()) != Some(trainer_id) {
+        return Err("A sessão do treinador mudou.".into());
+    }
+    let kind = if active { system_log::Kind::AssistantStarted } else { system_log::Kind::AssistantPaused };
+    let entry = system_log::record(&mut deck, index, (kind, None));
+    let update = (index, deck.connections[index].clone(), entry, deck.system_log_generation);
+    drop(deck);
+    system_log::save_later(&app);
+    let _ = app.emit_to(EventTarget::webview("dashboard"), "deck-system", update);
+    Ok(())
+}
+
+#[tauri::command]
 fn clear_journal(webview: Webview, app: AppHandle, state: State<Mutex<Deck>>) -> Result<Snapshot, String> {
     require_dashboard(&webview)?;
     let mut deck = state.lock().map_err(message)?;
@@ -423,6 +443,7 @@ fn game_view(app: &AppHandle, index: usize, account: &Account, economy: bool) ->
         let _ = game.close();
         return Err(error);
     }
+    if account.rotom { extensions::check_rotom_once(root); }
     Ok(game)
 }
 
@@ -579,6 +600,27 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(system_log::Writer::default());
     app.manage(Mutex::new(Deck { accounts, resume, journal, sales, purchases, system_log, economy: detect_economy(), ..Deck::default() }));
 
+    let handle = app_handle.clone();
+    window.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            let handle = handle.clone();
+            tauri::async_runtime::spawn(async move { handle.exit(0); });
+        }
+        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+            if handle.get_window("deck").is_some_and(|window| window.is_minimized().unwrap_or(false)) {
+                let _ = tray_mode(&handle, true);
+            } else {
+                let _ = layout(&handle);
+            }
+        }
+        _ => {}
+    });
+
+    Ok(())
+}
+
+fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Abrir PokeIdleDECK", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Sair", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open])?;
@@ -603,24 +645,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         });
     if let Some(icon) = app.default_window_icon() { tray = tray.icon(icon.clone()); }
     tray.build(app)?;
-
-    let handle = app_handle.clone();
-    window.on_window_event(move |event| match event {
-        WindowEvent::CloseRequested { api, .. } => {
-            api.prevent_close();
-            let handle = handle.clone();
-            tauri::async_runtime::spawn(async move { handle.exit(0); });
-        }
-        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-            if handle.get_window("deck").is_some_and(|window| window.is_minimized().unwrap_or(false)) {
-                let _ = tray_mode(&handle, true);
-            } else {
-                let _ = layout(&handle);
-            }
-        }
-        _ => {}
-    });
-
+    refresh_tray(app);
     Ok(())
 }
 
@@ -634,7 +659,6 @@ fn open_dashboard(app: &AppHandle) -> Result<(), String> {
         LogicalPosition::new(0.0, 0.0), size,
     ).map_err(message)?;
     window.set_title("PokeIdleDECK").map_err(message)?;
-    if let Ok(root) = data_root(app) { extensions::check_rotom_once(root); }
     Ok(())
 }
 
@@ -643,12 +667,14 @@ fn main() {
         .manage(presence::Presence::default())
         .manage(catalog::Catalog::default())
         .setup(setup)
-        .invoke_handler(tauri::generate_handler![presence::discord_activity, activity_toast::activity_notifications, get_deck, request_market_quotes, request_pokemon_market, refresh_market_history, clear_journal, clear_system_log, save_account, select_account, close_account, reload_account, account_tool, account_usage])
+        .invoke_handler(tauri::generate_handler![presence::discord_activity, activity_toast::activity_notifications, get_deck, request_market_quotes, request_pokemon_market, refresh_market_history, assistant_transition, clear_journal, clear_system_log, save_account, select_account, close_account, reload_account, account_tool, account_usage])
         .build(tauri::generate_context!());
     match result {
         Ok(app) => app.run(|app, event| {
             if matches!(event, tauri::RunEvent::Ready) {
-                if let Err(error) = open_dashboard(app) {
+                let dashboard = open_dashboard(app);
+                if let Err(error) = setup_tray(app) { eprintln!("PokeIdleDECK bandeja: {error}"); }
+                if let Err(error) = dashboard {
                     eprintln!("PokeIdleDECK: {error}");
                     if let Some(window) = app.get_window("deck") {
                         let _ = window.set_title("Falha ao iniciar PokeIdleDECK");

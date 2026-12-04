@@ -1,4 +1,5 @@
 use std::{cell::RefCell, collections::VecDeque, fs, mem::size_of, path::Path, ptr::null_mut};
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Webview};
 use windows_sys::{
     core::w,
@@ -34,7 +35,14 @@ const MAX_PENDING: usize = super::activity::LIMIT;
 const LOG_CSS: &str = include_str!("../../dist/deck.css");
 const PREFERENCE: &str = "activity-notifications.json";
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Category { Capture, Shiny, Purchases, Sales, System }
+
+const CATEGORIES: [Category; 5] = [Category::Capture, Category::Shiny, Category::Purchases, Category::Sales, Category::System];
+
 pub struct Toast {
+    pub category: Option<Category>,
     pub account: usize,
     pub title: &'static str,
     pub detail: String,
@@ -49,7 +57,7 @@ struct Overlay {
     window: HWND,
     close: HWND,
     timer: usize,
-    muted: bool,
+    categories: Vec<Category>,
     active: Option<Toast>,
     pending: VecDeque<Toast>,
 }
@@ -59,42 +67,51 @@ thread_local! {
 }
 
 pub fn load_preference(root: &Path) {
-    let enabled = fs::read(root.join(PREFERENCE)).ok()
-        .and_then(|bytes| serde_json::from_slice::<bool>(&bytes).ok()).unwrap_or(true);
-    OVERLAY.with(|state| state.borrow_mut().muted = !enabled);
+    let categories = fs::read(root.join(PREFERENCE)).ok()
+        .map_or_else(|| CATEGORIES.to_vec(), |bytes| decode_categories(&bytes));
+    OVERLAY.with(|state| state.borrow_mut().categories = categories);
+}
+
+fn decode_categories(data: &[u8]) -> Vec<Category> {
+    serde_json::from_slice(data).unwrap_or_else(|_| {
+        if serde_json::from_slice::<bool>(data).unwrap_or(false) { CATEGORIES.to_vec() } else { Vec::new() }
+    })
 }
 
 #[tauri::command]
-pub async fn activity_notifications(webview: Webview, app: AppHandle, enabled: Option<bool>) -> Result<bool, String> {
+pub async fn activity_notifications(webview: Webview, app: AppHandle, categories: Option<Vec<Category>>) -> Result<Vec<Category>, String> {
     super::require_dashboard(&webview)?;
     let root = super::data_root(&app)?;
     let (send, mut receive) = tauri::async_runtime::channel(1);
     app.run_on_main_thread(move || {
         let result = OVERLAY.with(|state| {
             let mut overlay = state.borrow_mut();
-            if let Some(enabled) = enabled.filter(|enabled| *enabled == overlay.muted) {
+            if let Some(requested) = categories {
+                let selected: Vec<_> = CATEGORIES.into_iter().filter(|kind| requested.contains(kind)).collect();
                 fs::create_dir_all(&root).map_err(super::message)?;
                 let pending = root.join("activity-notifications.tmp");
-                fs::write(&pending, if enabled { "true" } else { "false" }).map_err(super::message)?;
-                fs::rename(pending, root.join(PREFERENCE)).map_err(super::message)?;
-                overlay.muted = !enabled;
-                if overlay.muted {
-                    overlay.pending.clear();
-                    hide(&mut overlay);
-                }
+                fs::write(&pending, serde_json::to_vec(&selected).map_err(super::message)?).map_err(super::message)?;
+                fs::rename(&pending, root.join(PREFERENCE)).map_err(super::message)?;
+                overlay.pending.retain(|toast| toast.category.is_some_and(|kind| selected.contains(&kind)));
+                overlay.categories = selected;
+                if overlay.active.as_ref().is_some_and(|toast| !allowed(&overlay, toast)) { show_next(&mut overlay); }
             }
-            Ok(!overlay.muted)
+            Ok(overlay.categories.clone())
         });
         let _ = send.try_send(result);
     }).map_err(super::message)?;
     receive.recv().await.ok_or("Não foi possível atualizar as notificações.")?
 }
 
+fn allowed(overlay: &Overlay, toast: &Toast) -> bool {
+    toast.category.is_some_and(|category| overlay.categories.contains(&category))
+}
+
 pub fn enqueue(app: &AppHandle, toast: Toast) {
     let _ = app.run_on_main_thread(move || {
         OVERLAY.with(|state| {
             let mut overlay = state.borrow_mut();
-            if overlay.muted { return; }
+            if !allowed(&overlay, &toast) { return; }
             if overlay.pending.len() >= MAX_PENDING {
                 overlay.pending.pop_front();
             }
