@@ -342,6 +342,40 @@ fn refresh_market_history(webview: Webview, app: AppHandle, state: State<Mutex<D
     Ok(requested)
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AssistantMarketAction {
+    action: String,
+    id: Option<u32>,
+    pokemon: Option<bool>,
+    price: Option<u64>,
+    quantity: Option<u32>,
+    currency: Option<String>,
+    days: Option<u8>,
+    reserve: Option<u32>,
+}
+
+#[tauri::command]
+async fn assistant_market(webview: Webview, app: AppHandle, state: State<'_, Mutex<Deck>>, index: usize,
+    trainer_id: u64, command: AssistantMarketAction) -> Result<(), String> {
+    require_dashboard(&webview)?;
+    validate_index(index)?;
+    {
+        let deck = state.lock().map_err(message)?;
+        if deck.connections[index].connected_at.is_none()
+            || deck.sessions[index].assistant.as_ref().and_then(|value| value["trainer_id"].as_u64()) != Some(trainer_id) {
+            return Err("A sessão do treinador mudou.".into());
+        }
+    }
+    let view = app.get_webview(&account_view(index)).ok_or("Abra a conta selecionada no Deck.")?;
+    let url = view.url().map_err(message)?;
+    if url.scheme() != "https" || url.host_str() != Some("pokeidle.io") || !matches!(url.path(), "/app" | "/app/") {
+        return Err("Abra o PokéIdle na conta selecionada.".into());
+    }
+    let data = serde_json::to_string(&command).map_err(message)?;
+    view.eval(format!("window.idleDeckAssistantMarket?.({trainer_id}, {data})")).map_err(message)
+}
+
 #[tauri::command]
 fn assistant_transition(webview: Webview, app: AppHandle, state: State<Mutex<Deck>>, index: usize, trainer_id: u64, active: bool) -> Result<(), String> {
     require_dashboard(&webview)?;
@@ -667,7 +701,7 @@ fn main() {
         .manage(presence::Presence::default())
         .manage(catalog::Catalog::default())
         .setup(setup)
-        .invoke_handler(tauri::generate_handler![presence::discord_activity, activity_toast::activity_notifications, get_deck, request_market_quotes, request_pokemon_market, refresh_market_history, assistant_transition, clear_journal, clear_system_log, save_account, select_account, close_account, reload_account, account_tool, account_usage])
+        .invoke_handler(tauri::generate_handler![presence::discord_activity, activity_toast::activity_notifications, get_deck, request_market_quotes, request_pokemon_market, refresh_market_history, assistant_market, assistant_transition, clear_journal, clear_system_log, save_account, select_account, close_account, reload_account, account_tool, account_usage])
         .build(tauri::generate_context!());
     match result {
         Ok(app) => app.run(|app, event| {

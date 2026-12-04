@@ -140,8 +140,14 @@ button.market-item-label:hover { color: var(--green); }
 .assistant-table td, .assistant-table th { white-space: normal; text-align: left; }
 .assistant-table :is(th,td):first-child { width: auto; }
 .assistant-table details { margin: 4px 0; }
-#activity-notifications summary { cursor: pointer; }
-#activity-notifications fieldset { display: grid; gap: 4px; margin: 5px 0 0; }
+#activity-notifications { background: #151e30; color: inherit; border: 1px solid var(--border); border-radius: 10px; width: min(420px, calc(100% - 44px)); }
+#activity-notifications::backdrop { background: #090d17b8; }
+#activity-notifications fieldset { display: grid; gap: 10px; margin: 8px 0 0; border: 0; padding: 6px; }
+.assistant-asset { display: inline-flex; align-items: center; gap: 8px; }
+.assistant-asset img { object-fit: contain; image-rendering: pixelated; }
+#assistant-listings { padding-left: 0; list-style: none; display: grid; gap: 8px; }
+#assistant-listings li { border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
+#assistant-listings li .assistant-controls { margin-top: 6px; }
 .pokemon-market-table { max-height: 240px; }
 .pokemon-market-table :is(th,td):first-child { width: auto; white-space: nowrap; }
 .pokemon-market-table :is(th,td):last-child { text-align: right; white-space: nowrap; }

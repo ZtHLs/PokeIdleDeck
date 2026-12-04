@@ -651,7 +651,7 @@ fn listen_source(app: &AppHandle, view: &Webview, account: usize, cockpit: Optio
             if raw.len() <= 1024 || (raw.len() <= 65_536 && raw.starts_with("{\"kind\":\"market_history\","))
                 || (raw.len() <= 28_672 && raw.starts_with("{\"kind\":\"active_pokemon\","))
                 || (raw.len() <= 28_672 && raw.starts_with("{\"kind\":\"event\","))
-                || (raw.len() <= 65_536 && raw.starts_with("{\"kind\":\"assistant\",")) {
+                || (raw.len() <= 1_048_576 && raw.starts_with("{\"kind\":\"assistant\",")) {
                 if let Ok(update) = serde_json::from_str(raw) {
                     if matches!(update, Report::Rotom { .. }) == cockpit.is_some() { report(&app, account, update); }
                 }

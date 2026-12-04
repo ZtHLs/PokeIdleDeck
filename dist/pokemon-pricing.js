@@ -135,6 +135,26 @@ export function estimatePokemonPrice(owned, sales, currency, {listings = [], bou
 }
 
 
+export function pokemonMarketSignal(estimate, {now = Date.now(), partial = false} = {}) {
+  if (partial || !estimate.suggested || estimate.confidence === 'Baixa') return 'Dados insuficientes';
+  const rows = [...estimate.sample];
+  const recent = rows.filter(row => !row.active && row.time >= now - 14 * day);
+  const active = rows.filter(row => row.active);
+  if (recent.length < 2) return 'Aguardar · poucas vendas comparáveis em 14 dias';
+  if (!active.length) return 'Dados insuficientes sobre a concorrência';
+  const sold = quantile(recent.map(row => ({value: row.adjusted, weight: row.weight})), 0.5);
+  const asking = quantile(active.map(row => ({value: row.adjusted, weight: row.weight})), 0.25);
+  if (asking < sold + Math.log(0.9)) return 'Aguardar · concorrência abaixo das vendas recentes';
+  return 'Boa hora para vender · vendas recentes e preços competitivos';
+}
+
+export function listingAssessment(price, estimate) {
+  if (!estimate.suggested || estimate.confidence === 'Baixa') return 'Dados insuficientes para validar o preço';
+  if (price < estimate.lower) return 'Abaixo da faixa estimada';
+  if (price > estimate.upper) return 'Acima da faixa estimada';
+  return 'Dentro da faixa estimada';
+}
+
 function text(parent, tag, value) {
   const element = document.createElement(tag);
   element.textContent = value;
@@ -390,7 +410,7 @@ export function createPokemonPricing(get, invoke, events, purchases) {
 
   function renderQuote(reply, scroll = true) {
     currentReply = reply;
-    const {profile, sales, listings, bounds, rules} = reply;
+    const {profile, sales, listings, bounds, rules, ownListing} = reply;
     const source = pokemon.find(entry => entry.id === profile.id);
     const pricingProfile = {...profile, level: profile.level ?? source?.level, score: profile.score ?? source?.score};
     const purchase = purchases().find(entry => entry.pokemon_id === profile.id);
@@ -440,6 +460,11 @@ export function createPokemonPricing(get, invoke, events, purchases) {
         text(box, 'p', 'Preço sugerido para anunciar · Confiança ' + ((incomplete.has(key) || listingsIncomplete)
           && estimate.confidence === 'Alta' ? 'moderada' : estimate.confidence.toLowerCase()));
         text(box, 'p', 'Faixa estimada ' + format(estimate.lower) + '–' + format(estimate.upper));
+        text(box, 'p', pokemonMarketSignal(estimate, {partial: incomplete.has(key) || listingsIncomplete}));
+        if (ownListing?.currency === key && ownListing.price != null) {
+          text(box, 'p', 'Seu anúncio · ' + format(ownListing.price) + ' ' + label + ' · '
+            + listingAssessment(ownListing.price, estimate));
+        }
         const change = Math.round(100 * (estimate.suggested / estimate.base - 1));
         text(box, 'p', 'Referência do mercado ' + format(estimate.base)
           + (change ? ' · Ajuste ' + (change > 0 ? '+' : '') + format(change) + '%' : ' · Próximo à referência'));
@@ -481,7 +506,7 @@ export function createPokemonPricing(get, invoke, events, purchases) {
     salesContent.hidden = true;
     if (index == null) return;
     if (comparables.open) showSalesTab(true, true);
-    setQuoteStatus(pokemonId ? 'Consultando anúncios e vendas em Gemas e Coins…' : 'Carregando a Equipe e a Coleção…');
+    setQuoteStatus(pokemonId ? 'Consultando anúncios e vendas em Gemas e Coins…' : 'Carregando Pokémon da conta e anúncios…');
     const task = {index, id: ++sequence};
     request = task;
     task.timeout = setTimeout(() => {

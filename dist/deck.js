@@ -58,11 +58,13 @@ discordActivity.addEventListener('change', async () => {
 });
 
 const notifications = get('activity-notifications');
+const openNotifications = get('activity-notifications-open');
+openNotifications.addEventListener('click', () => notifications.showModal());
 const notificationOptions = notifications.querySelector('fieldset');
 const notificationInputs = [...notificationOptions.querySelectorAll('input')];
 function renderNotifications(categories) {
   for (const input of notificationInputs) input.checked = categories.includes(input.value);
-  notifications.querySelector('summary').textContent = categories.length
+  openNotifications.textContent = categories.length
     ? 'Notificações · ' + categories.length : 'Notificações desligadas';
 }
 invoke('activity_notifications').then(categories => {
@@ -156,7 +158,7 @@ function openPage(name) {
 function syncAssistant() {
   if (assistantPanel) return Promise.resolve(assistantPanel);
   assistantModule ??= import('./market-assistant.js').then(({createAssistant}) => {
-    assistantPanel = createAssistant(get, invoke, events);
+    assistantPanel = createAssistant(get, invoke, events, index => open(index));
     if (current) current.sessions.forEach((session, index) => {
       assistantPanel.updateAccount(index, session.assistant, current);
       syncAssistantHistory(index);
@@ -365,10 +367,12 @@ function updateSessionTimes() {
       const {connected_at, offline_since, offline_ms, trainer} = current.connections[index];
       const offline = offline_since == null ? 0 : Math.max(0, now - offline_since);
       row.dataset.offline = offline_since != null;
-      const label = (trainer || accountLabel(index)) + ' · '
+      const assistant = assistantPanel?.isActive(index);
+      const label = 'Conta ' + (index + 1) + (trainer ? ' · ' + trainer : '') + ' · '
         + (offline_since != null ? 'Desconectada há ' + duration(offline)
           : connected_at != null ? 'Conectada' : 'Aguardando login')
-        + ' · Total desconectada nesta abertura: ' + duration(offline_ms + offline);
+        + ' · Total desconectada nesta abertura: ' + duration(offline_ms + offline)
+        + (assistant == null ? '' : assistant ? ' · Assistente ativo' : ' · Assistente pausado');
       if (row.textContent !== label) row.textContent = label;
     }
   }
@@ -757,6 +761,7 @@ events.listen('deck-assistant-session', ({payload: [index, snapshot]}) => {
   const first = !current.sessions[index].assistant;
   current.sessions[index].assistant = snapshot;
   assistantPanel?.updateAccount(index, snapshot, current);
+  if (!logs.hidden && !systemLog.hidden) renderSystemLog();
   if (first) syncAssistantHistory(index);
 });
 events.listen('deck-assistant-history', ({payload: [index, history, trainer, rows]}) => {

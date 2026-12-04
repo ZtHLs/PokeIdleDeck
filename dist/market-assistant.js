@@ -1,8 +1,10 @@
-import {estimatePokemonPrice} from './pokemon-pricing.js';
+import {estimatePokemonPrice, listingAssessment, pokemonMarketSignal} from './pokemon-pricing.js';
+import {assessSale} from './market.js';
 
+const searchKey = value => value.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '');
 const currencyNames = {coins: 'Coins', gems: 'Gemas'};
 const marketCurrencies = {coins: 'gold', gems: 'orb'};
-const modes = {protected: 'Protegido', manual: 'Manual', automatic: 'Automático'};
+const modes = {protected: 'Protegido', manual: 'Manual', automatic: 'Preço automático'};
 const format = new Intl.NumberFormat('pt-BR');
 const maxMoney = BigInt(Number.MAX_SAFE_INTEGER);
 const money = (value, currency) => value == null ? '—' : format.format(value) + ' ' + currencyNames[currency];
@@ -10,19 +12,20 @@ const integer = (value, min = 1) => Number.isSafeInteger(value) && value >= min;
 const ceil = (value, divisor) => (value + divisor - 1n) / divisor;
 const day = 86_400_000;
 
-function commission(gross, currency, pokemon) {
-  if (currency === 'coins' || !pokemon) return ceil(gross * 15n, 100n);
+function commission(gross, currency, pokemon, goldFeePct) {
+  if (currency === 'coins') return ceil(gross * BigInt(Math.round(goldFeePct * 100)), 10_000n);
+  if (!pokemon) return ceil(gross * 15n, 100n);
   const first = gross < 500n ? gross : 500n;
   const second = gross - first < 4500n ? gross - first : 4500n;
   return ceil(first * 1300n + second * 1000n + (gross - first - second) * 750n, 10_000n);
 }
 
-export function tradeReceipt(unit, quantity, currency, pokemon, days = 1, dailyFee = 100_000) {
+export function tradeReceipt(unit, quantity, currency, pokemon, days = 1, dailyFee = 100_000, goldFeePct = 15) {
   if (!integer(unit) || !integer(quantity) || !Object.hasOwn(currencyNames, currency)) return;
   if (pokemon && (quantity !== 1 || !integer(days) || days > 30 || !integer(dailyFee))) return;
   const gross = BigInt(unit) * BigInt(quantity);
   if (gross > maxMoney) return;
-  const fee = commission(gross, currency, pokemon);
+  const fee = commission(gross, currency, pokemon, Number.isFinite(goldFeePct) && goldFeePct >= 0 && goldFeePct <= 100 ? goldFeePct : 15);
   return {gross: Number(gross), fee: Number(fee), net: Number(gross - fee), dailyCoins: pokemon ? days * dailyFee : 0};
 }
 
@@ -32,7 +35,7 @@ export function portionCost(total, quantity, offset, sold) {
     - BigInt(total) * BigInt(offset) / BigInt(quantity));
 }
 
-export function resaleFloor(purchase, rule, {pokemon = false, days = 1, dailyFee = 100_000, minimum = 1} = {}) {
+export function resaleFloor(purchase, rule, {pokemon = false, days = 1, dailyFee = 100_000, minimum = 1, goldFeePct} = {}) {
   const {currency, margin, exchange} = rule;
   if (!integer(purchase.price) || !integer(purchase.quantity) || !integer(margin, 0)
     || !Object.hasOwn(currencyNames, purchase.currency) || !Object.hasOwn(currencyNames, currency)) return;
@@ -40,9 +43,11 @@ export function resaleFloor(purchase, rule, {pokemon = false, days = 1, dailyFee
   if (needsExchange && !integer(exchange)) return;
   const coinValue = unit => unit === 'gems' && needsExchange ? BigInt(exchange) : 1n;
   const unitCost = ceil(BigInt(purchase.price), BigInt(purchase.quantity));
-  const target = ceil(unitCost * coinValue(purchase.currency) * (10_000n + BigInt(margin)), 10_000n);
+  const cost = unitCost * coinValue(purchase.currency);
+  const gain = ceil(cost * BigInt(margin), 10_000n);
+  const target = cost + (gain || (rule.mode === 'automatic' ? 1n : 0n));
   const meets = price => {
-    const receipt = tradeReceipt(price, 1, currency, pokemon, days, dailyFee);
+    const receipt = tradeReceipt(price, 1, currency, pokemon, days, dailyFee, goldFeePct);
     return receipt && BigInt(receipt.net) * coinValue(currency) - BigInt(receipt.dailyCoins) >= target;
   };
   let high = Number.MAX_SAFE_INTEGER;
@@ -73,8 +78,8 @@ export function itemReference(rows, quote, currency, now = Date.now()) {
   return {reference, transactions: prices.length, volume: prices.reduce((total, row) => total + row.quantity, 0)};
 }
 
-function suggestedBuyCeiling(reference, rule, purchaseCurrency) {
-  const receipt = tradeReceipt(reference, 1, rule.currency, false);
+function suggestedBuyCeiling(reference, rule, purchaseCurrency, goldFeePct) {
+  const receipt = tradeReceipt(reference, 1, rule.currency, false, 1, 100_000, goldFeePct);
   if (!receipt) return;
   const different = rule.currency !== purchaseCurrency;
   if (different && !integer(rule.exchange)) return;
@@ -134,7 +139,7 @@ const storagePrefix = 'idledeck.market-assistant.';
 const sessionKey = (index, profile, snapshot) => integer(snapshot?.trainer_id)
   ? storagePrefix + JSON.stringify([index, Boolean(profile.shared), snapshot.trainer_id]) : null;
 
-export function createAssistant(get, invoke, events) {
+export function createAssistant(get, invoke, events, openAccount) {
   const view = get('market-assistant');
   const form = get('assistant-rule');
   const targetSelect = get('assistant-target');
@@ -144,6 +149,11 @@ export function createAssistant(get, invoke, events) {
   const operations = get('assistant-operations');
   const toggle = get('assistant-toggle');
   const requestPrice = get('assistant-price');
+  const listingList = get('assistant-listings');
+  const listingStatus = get('assistant-listings-status');
+  const search = get('assistant-search');
+  const purchases = new Map();
+  const refreshed = new Map();
   const accounts = new Map();
   const stored = new Map();
   const quotes = new Map();
@@ -152,6 +162,10 @@ export function createAssistant(get, invoke, events) {
   let request;
   let requestId = 3_000_000;
   let picked;
+  let preferred;
+  let autoQuote;
+  let quoteTimer;
+  let listingSignature;
 
   function read(key) {
     if (!stored.has(key)) {
@@ -178,10 +192,21 @@ export function createAssistant(get, invoke, events) {
     return accounts.get(selected);
   }
 
+  function targetList(snapshot) {
+    return [...(snapshot?.targets ?? []), ...(snapshot?.pokemon ?? [])];
+  }
+
+  function isActive(index) {
+    const account = accounts.get(index);
+    if (!account) return;
+    const state = read(account.key);
+    return state.windows.length > 0 && state.windows.at(-1).until == null;
+  }
+
   function activeRules(account, state) {
-    return Object.fromEntries(account.snapshot.targets.flatMap(target => {
+    return Object.fromEntries(targetList(account.snapshot).flatMap(target => {
       const rule = state.rules[target.key];
-      return target.active && !target.blocked && rule && rule.mode !== 'protected'
+      return !target.pokemon && !target.blocked && rule && rule.mode !== 'protected'
         && (!target.gemsOnly || rule.currency === 'gems')
         ? [[target.key, {...rule, initialLocked: target.locked ?? 0, reserve: Math.max(rule.reserve, target.stock ?? 0)}]] : [];
     }));
@@ -213,7 +238,7 @@ export function createAssistant(get, invoke, events) {
       const account = {index, key, trainer: trainer.name, snapshot};
       const previous = accounts.get(index);
       accounts.set(index, account);
-      if (snapshot.initialized) {
+      {
         const state = read(key);
         if (state.started) {
           const candidate = structuredClone(state);
@@ -239,7 +264,18 @@ export function createAssistant(get, invoke, events) {
     const account = accounts.get(index);
     if (!account || trainer !== account.trainer) return;
     const state = read(account.key);
-    if (!state.started) return;
+    if (history === 'purchases') {
+      const historyRows = purchases.get(account.key) ?? new Map();
+      for (const row of rows) {
+        if (row.id && row.timestamp) historyRows.set(JSON.stringify([row.id, row.timestamp]), row);
+      }
+      while (historyRows.size > 160) historyRows.delete(historyRows.keys().next().value);
+      purchases.set(account.key, historyRows);
+    }
+    if (!state.started) {
+      if (selected === index && !view.hidden) render();
+      return;
+    }
     if (history === 'sales') {
       const entries = sales.get(account.key) ?? new Map();
       for (const row of rows) {
@@ -251,7 +287,8 @@ export function createAssistant(get, invoke, events) {
       return;
     }
     const next = structuredClone(state);
-    if (collectPurchases(next, account.snapshot, rows) && commit(account.key, next) && selected === index && !view.hidden) render();
+    if (collectPurchases(next, account.snapshot, rows)) commit(account.key, next);
+    if (selected === index && !view.hidden) render();
   }
 
   function option(value, label) {
@@ -260,10 +297,10 @@ export function createAssistant(get, invoke, events) {
 
   function targetHint(account, target, rule) {
     if (!target) return '';
-    const caps = Object.entries(target.caps).map(([currency, price]) => money(price, currency)).join(' ou ');
-    return [account.trainer, target.name, caps ? 'teto do Rotom ' + caps + ' por unidade' : 'Confirmar moeda na compra',
+    const caps = Object.entries(target.caps ?? {}).map(([currency, price]) => money(price, currency)).join(' ou ');
+    return [account.trainer, target.name, caps ? 'teto do Rotom ' + caps + ' por unidade' : '',
       'revender em ' + currencyNames[rule.currency], 'retorno líquido mínimo de ' + format.format(rule.margin / 100) + '%',
-      modes[rule.mode]].join(' · ');
+      modes[rule.mode]].filter(Boolean).join(' · ');
   }
 
   function operationRow(account, state, id, operation) {
@@ -273,26 +310,32 @@ export function createAssistant(get, invoke, events) {
     const cacheKey = JSON.stringify([account.key, operation.pokemon ? operation.pokemon_id : operation.key]);
     const quote = quotes.get(cacheKey);
     const currentRule = state.rules[operation.key];
+    const owned = account.snapshot.pokemon?.find(entry => entry.id === operation.pokemon_id);
     const blocked = operation.blocked || target?.blocked
+      || (operation.pokemon && (!owned || owned.blocked || quote?.profile?.gemsOnly && rule.currency !== 'gems')
+        ? owned?.blocked ?? 'Confira a disponibilidade e a moeda deste Pokémon.' : '')
       || (operation.shiny && rule.currency !== 'gems' ? 'O jogo exige Gemas para Shiny.' : '');
-    const limit = operation.pokemon ? 1 : availableQuantity(target, operation);
+    const limit = operation.pokemon ? (operation.remaining ? 1 : 0) : availableQuantity(target, operation);
     const quantity = Math.min(operation.proposedQuantity ?? operation.quantity ?? 0, limit);
-    const days = operation.days ?? 1;
+    const days = operation.days ?? rule.days ?? 1;
     const dailyFee = quote?.rules?.dailyFee ?? account.snapshot.daily_fee ?? 100_000;
     const minimum = account.snapshot.minimums?.[rule.currency] ?? 1;
-    const floor = resaleFloor(operation, rule, {pokemon: operation.pokemon, days, dailyFee, minimum});
+    const goldFeePct = account.snapshot.gold_fee_pct;
+    const floor = resaleFloor(operation, rule, {pokemon: operation.pokemon, days, dailyFee, minimum, goldFeePct});
     const currency = marketCurrencies[rule.currency];
     let price;
-    if (quote?.profile && Array.isArray(quote.sales) && operation.pokemon && quote.received >= Date.now() - 30 * 60_000) {
+    const freshQuote = quote && quote.received >= Date.now() - 30 * 60_000 && !quote.incomplete?.includes(currency);
+    if (freshQuote && quote.profile && Array.isArray(quote.sales) && operation.pokemon && !quote.listingsIncomplete) {
       const estimate = estimatePokemonPrice(quote.profile, quote.sales, currency, {listings: quote.listings,
         bounds: quote.bounds, minimum});
-      if (estimate.confidence !== 'Baixa' && estimate.soldCount >= 2) price = estimate.lower ?? estimate.suggested;
+      if (estimate.confidence !== 'Baixa' && estimate.soldCount >= 2) price = estimate.suggested;
     }
-    if (quote && !operation.pokemon) price = itemReference(quote.sales ?? [], target?.quotes?.[rule.currency], rule.currency);
+    if (freshQuote && !operation.pokemon) price = itemReference(quote.sales ?? [],
+      quote.quotes?.[rule.currency] ?? target?.quotes?.[rule.currency], rule.currency);
     const reference = operation.pokemon ? price : price?.reference;
     const suggestion = reference >= floor ? reference : undefined;
-    const unit = operation.proposedPrice ?? suggestion ?? floor;
-    const receipt = tradeReceipt(unit, quantity, rule.currency, operation.pokemon, days, dailyFee);
+    const unit = rule.mode === 'automatic' ? suggestion ?? floor : operation.proposedPrice ?? suggestion ?? floor;
+    const receipt = tradeReceipt(unit, quantity, rule.currency, operation.pokemon, days, dailyFee, goldFeePct);
     const listings = account.snapshot.listings;
     const sameListing = listings?.items.some(entry => operation.pokemon ? entry.pokemonId === operation.pokemon_id
       : entry.itemId === operation.item_id);
@@ -309,7 +352,8 @@ export function createAssistant(get, invoke, events) {
       quote?.error ?? (!operation.pokemon && price?.reason),
       unit < floor && 'Preço proposto abaixo do piso.',
     ].filter(Boolean);
-    row.insertCell().textContent = operation.item + (operation.pokemon ? ' #' + operation.pokemon_id : '');
+    row.insertCell().append(asset(operation.item + (operation.pokemon ? ' #' + operation.pokemon_id : ''),
+      quote?.portrait ?? target?.icon));
     row.insertCell().textContent = [operation.quantity ?? 'Qtd. não informada', money(operation.price, operation.currency)].join(' · ');
     row.insertCell().textContent = money(floor, rule.currency);
     row.insertCell().textContent = money(suggestion, rule.currency);
@@ -322,6 +366,14 @@ export function createAssistant(get, invoke, events) {
       : [operation.quantity > operation.remaining ? 'Parcialmente vendido · restam ' + operation.remaining : '',
         reasons.join(' ') || 'Proposta calculada.'].filter(Boolean).join(' · '));
     if (!blocked && operation.remaining) {
+      if (operation.approved && receipt && floor != null && unit >= floor && !sameListing && listings?.count < 20
+        && (rule.mode !== 'automatic' || suggestion != null)
+        && currentRule?.mode !== 'protected') {
+        decisions.append(actionButton('Preparar no jogo', () => gameAction(account, {
+          action: 'prepare', id: operation.pokemon ? operation.pokemon_id : operation.item_id,
+          pokemon: operation.pokemon, price: unit, quantity, currency, days, reserve: operation.reserve,
+        })));
+      }
       const review = document.createElement('details');
       const title = document.createElement('summary');
       title.textContent = 'Revisar proposta';
@@ -360,10 +412,10 @@ export function createAssistant(get, invoke, events) {
         const proposedPrice = reviewForm.elements.unit.valueAsNumber;
         const proposedDays = reviewForm.elements.days?.valueAsNumber ?? 1;
         const proposedRule = {...op.rule, margin: Math.round(reviewForm.elements.margin.valueAsNumber * 100)};
-        const proposedFloor = resaleFloor(op, proposedRule, {pokemon: op.pokemon, days: proposedDays, dailyFee, minimum});
+        const proposedFloor = resaleFloor(op, proposedRule, {pokemon: op.pokemon, days: proposedDays, dailyFee, minimum, goldFeePct});
         if (op.blocked || fresh?.blocked || updated.rules[op.key]?.mode === 'protected' || !integer(chosen)
           || chosen > (op.pokemon ? 1 : availableQuantity(fresh, op))
-          || !integer(proposedPrice) || (proposedFloor != null && proposedPrice < proposedFloor)) {
+          || !integer(proposedPrice) || proposedFloor == null || proposedPrice < proposedFloor) {
           help(reviewForm, 'Confira a reserva, o bloqueio e o piso atualizado antes de aprovar.');
           return;
         }
@@ -376,12 +428,13 @@ export function createAssistant(get, invoke, events) {
       review.append(title, reviewForm);
       decisions.append(review);
       if (operation.approved && operation.remaining) settlementForm(account, id, operation, decisions);
-      if (operation.pokemon) {
+      {
         const button = document.createElement('button');
         button.type = 'button';
         button.disabled = Boolean(request);
         button.textContent = 'Consultar comparáveis';
-        button.addEventListener('click', () => query(account, cacheKey, {pokemonId: operation.pokemon_id}));
+        button.addEventListener('click', () => query(account, cacheKey, operation.pokemon
+          ? {pokemonId: operation.pokemon_id} : {itemId: operation.item_id}));
         decisions.append(button);
       }
     }
@@ -446,6 +499,130 @@ export function createAssistant(get, invoke, events) {
     line.textContent = message;
   }
 
+  function asset(name, icon) {
+    const node = document.createElement('span');
+    node.className = 'assistant-asset';
+    const url = typeof icon === 'string' && (/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(icon) ? icon
+      : /^\/(assets|img)\/[\w%./-]+$/.test(icon) ? 'https://pokeidle.io' + icon : null);
+    if (url) {
+      const image = document.createElement('img');
+      image.src = url;
+      image.alt = '';
+      image.width = image.height = 32;
+      image.addEventListener('error', () => image.remove(), {once: true});
+      node.append(image);
+    }
+    node.append(name);
+    return node;
+  }
+
+  function actionButton(label, action) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    button.addEventListener('click', action);
+    return button;
+  }
+
+  async function gameAction(account, command, showGame = true) {
+    if (selectedAccount()?.key !== account.key) return;
+    try {
+      if (showGame && !(await openAccount(account.index))) return;
+      await invoke('assistant_market', {index: account.index, trainerId: account.snapshot.trainer_id, command});
+    } catch (error) {
+      listingStatus.textContent = String(error);
+    }
+  }
+
+  function refreshListings(account, force = false) {
+    if (!account || (!force && Date.now() - (refreshed.get(account.key) ?? 0) < 30_000)) return;
+    refreshed.set(account.key, Date.now());
+    if (force || !account.snapshot.listings) listingStatus.textContent = 'Consultando seus anúncios…';
+    void gameAction(account, {action: 'refresh'}, false);
+  }
+
+  function estimateFor(quote, currency, minimum) {
+    return estimatePokemonPrice(quote.profile, quote.sales ?? [], currency, {
+      listings: quote.listings, bounds: quote.bounds, minimum,
+    });
+  }
+
+  function itemAdvice(quote, published, currency, fallback) {
+    const current = quote?.quotes?.[currency] ?? fallback;
+    const trades = (quote?.sales ?? []).filter(row => row.currency === marketCurrencies[currency]
+      && row.time <= Date.now() && row.time >= Date.now() - 7 * day && integer(row.unitPrice));
+    const candidates = trades.map(row => row.unitPrice).sort((a, b) => a - b);
+    const middle = candidates[Math.floor((candidates.length - 1) / 2)];
+    const result = itemReference(trades, current, currency);
+    if (!middle) return {detail: quote?.error ?? result.reason};
+    const assessment = assessSale(current, current?.time, Date.now(), trades);
+    return {price: published ? middle : result.reference ?? middle,
+      reliable: Boolean(result.reference && !quote?.incomplete?.includes(marketCurrencies[currency])),
+      detail: [assessment.tone === 'sell' ? 'Boa hora para vender' : assessment.tone === 'wait' ? 'Aguardar' : assessment.label,
+        trades.length + ' vendas em sete dias', result.reason].filter(Boolean).join(' · ')};
+  }
+
+  function renderListings(account) {
+    const listing = account?.snapshot.listings;
+    if (!account || listing) listingStatus.textContent = listing
+      ? listing.count + (listing.count === 1 ? ' anúncio ativo' : ' anúncios ativos') : '';
+    get('assistant-listings-refresh').disabled = !account;
+    const signature = JSON.stringify([account?.key, listing, request?.key,
+      listing?.items.map(entry => quotes.get(JSON.stringify([account.key, entry.pokemonId ?? 'item:' + entry.itemId]))?.received)]);
+    if (listingSignature === signature) return;
+    listingSignature = signature;
+    listingList.replaceChildren(...(listing?.items ?? []).map(entry => {
+      const row = document.createElement('li');
+      const currency = entry.currency === 'orb' ? 'gems' : 'coins';
+      const key = JSON.stringify([account.key, entry.pokemonId ?? 'item:' + entry.itemId]);
+      const quote = quotes.get(key);
+      const expiredQuote = quote && Date.now() - quote.received > 30 * 60_000;
+      let fair;
+      let detail = quote?.error ?? (expiredQuote ? 'Atualize a avaliação do preço.' : '');
+      if (!expiredQuote && quote?.profile) {
+        const estimate = estimateFor(quote, entry.currency, account.snapshot.minimums?.[currency]);
+        fair = estimate.suggested;
+        detail = [listingAssessment(entry.price, estimate), pokemonMarketSignal(estimate, {
+          partial: quote.listingsIncomplete || quote.incomplete?.includes(entry.currency),
+        })].join(' · ');
+      } else if (!expiredQuote && quote && entry.itemId) {
+        const advice = itemAdvice(quote, true, currency);
+        fair = advice.price;
+        detail = advice.detail;
+        if (fair) {
+          const comparison = entry.price < fair * 0.9 ? 'Abaixo' : entry.price > fair * 1.1 ? 'Acima' : 'Próximo';
+          detail = comparison + ' da mediana recente · ' + detail;
+        }
+      }
+      row.append(asset(entry.name ?? 'Anúncio #' + entry.id, quote?.portrait ?? entry.icon));
+      const info = document.createElement('div');
+      const receipt = tradeReceipt(entry.price, entry.remaining, currency, Boolean(entry.pokemonId), 1, 100_000,
+        account.snapshot.gold_fee_pct);
+      info.textContent = [money(entry.price, currency) + (entry.itemId ? ' / un.' : ''), 'Qtd. ' + entry.remaining,
+        receipt && money(receipt.net, currency) + ' líquido após comissão',
+        entry.expires && 'Até ' + new Date(entry.expires).toLocaleString('pt-BR')].filter(Boolean).join(' · ');
+      row.append(info);
+      if (detail || fair) {
+        const assessment = document.createElement('div');
+        assessment.textContent = [fair && 'Preço de referência ' + money(fair, currency), detail].filter(Boolean).join(' · ');
+        row.append(assessment);
+      }
+      const controls = document.createElement('div');
+      controls.className = 'assistant-controls';
+      const assess = actionButton('Avaliar preço', () => query(account, key, entry.pokemonId
+        ? {pokemonId: entry.pokemonId} : {itemId: entry.itemId}));
+      assess.disabled = Boolean(request);
+      controls.append(assess, actionButton('Editar no jogo', () => gameAction(account, {
+        action: 'edit', id: entry.id, currency: entry.currency, price: entry.price,
+      })), actionButton('Retirar no jogo', () => gameAction(account, {action: 'remove', id: entry.id})));
+      if (fair && fair !== entry.price) controls.append(actionButton('Preparar preço de referência', () => gameAction(account, {
+        action: 'edit', id: entry.id, currency: entry.currency, price: fair,
+      })));
+      row.append(controls);
+      return row;
+    }));
+  }
+
   function fillRule(account, state, target) {
     if (!target) return;
     const rule = state.rules[target.key] ?? {mode: 'protected', currency: target.gemsOnly ? 'gems' : 'coins',
@@ -455,8 +632,12 @@ export function createAssistant(get, invoke, events) {
     form.elements.currency.value = target.gemsOnly ? 'gems' : rule.currency;
     form.elements.margin.value = rule.margin / 100;
     form.elements.reserve.value = rule.reserve;
+    form.elements.days.value = rule.days ?? 1;
+    form.elements.cost.value = rule.cost ?? '';
+    form.elements.costCurrency.value = rule.costCurrency ?? rule.currency;
     form.elements.exchange.value = rule.exchange ?? '';
-    form.elements.reserve.closest('label').hidden = target.key.startsWith('pokemon:');
+    form.elements.reserve.closest('label').hidden = target.pokemon || target.key.startsWith('pokemon:');
+    form.elements.days.closest('label').hidden = !form.elements.reserve.closest('label').hidden;
     summary.textContent = targetHint(account, target, rule);
   }
 
@@ -464,21 +645,25 @@ export function createAssistant(get, invoke, events) {
     const account = selectedAccount();
     const snapshot = account?.snapshot;
     const state = account ? read(account.key) : null;
-    const active = Boolean(state?.windows.length && state.windows.at(-1).until == null);
-    const targets = snapshot?.targets ?? [];
-    const listed = targets.filter(target => !target.blocked);
-    get('assistant-skipped').textContent = targets.filter(target => target.blocked && target.active)
+    const active = isActive(account?.index);
+    const targets = targetList(snapshot);
+    const filter = searchKey(search.value.trim());
+    const listed = targets.filter(target => (target.pokemon || !target.blocked)
+      && (searchKey(target.name) + ' ' + target.id).includes(filter));
+    get('assistant-skipped').textContent = targets.filter(target => target.blocked && !target.pokemon && target.active)
       .map(target => target.name + ' · ' + target.blocked).join(' · ');
-    const previous = targetSelect.value;
-    const options = listed.map(target => option(target.key, target.name
-      + (target.blocked ? ' · ' + target.blocked : target.active ? ' · ativo' : ' · salvo')));
+    const previous = preferred?.key === account?.key ? preferred.target : targetSelect.value;
+    const options = listed.map(target => option(target.key, [target.name, target.pokemon && '#' + target.id,
+      target.location, target.pokemon && target.level && 'Nv. ' + target.level,
+      target.active && 'Rotom', state?.rules[target.key] && modes[state.rules[target.key].mode]].filter(Boolean).join(' · ')));
     if (targetSelect.options.length !== options.length || options.some((entry, index) =>
       entry.value !== targetSelect.options[index]?.value || entry.text !== targetSelect.options[index]?.text)) {
       targetSelect.replaceChildren(...options);
-      if (listed.some(target => target.key === previous)) targetSelect.value = previous;
     }
+    if (listed.some(target => target.key === previous)) targetSelect.value = previous;
     const target = listed.find(entry => entry.key === targetSelect.value);
     targetSelect.disabled = !listed.length;
+    search.disabled = !account;
     form.hidden = !target || Boolean(target.blocked);
     const currentSelection = JSON.stringify([account?.key, target?.key]);
     if (picked !== currentSelection) {
@@ -487,15 +672,21 @@ export function createAssistant(get, invoke, events) {
     }
     if (!target || target.blocked) summary.textContent = target?.blocked ?? '';
     status.textContent = !account ? 'Selecione uma conta conectada com treinador identificado.'
-      : !snapshot.initialized ? 'Aguardando o estado do Rotom nesta sessão.'
-      : !snapshot.enabled ? 'Rotom pausado.'
-      : !targets.some(entry => entry.active) ? 'Rotom habilitado sem alvos em execução.'
-      : active ? 'Assistente acompanhando compras novas.'
-      : 'Autorize os alvos que deseja acompanhar.';
+      : 'Conta ' + (account.index + 1) + ' · ' + account.trainer + ' · '
+        + (active ? 'Assistente ativo' : 'Assistente pausado') + (snapshot.initialized && !snapshot.enabled ? ' · Rotom pausado.' : '.');
     toggle.textContent = active ? 'Pausar assistente' : 'Iniciar assistente';
-    toggle.disabled = !account || (!active && !Object.keys(activeRules(account, state)).length);
-    requestPrice.hidden = !target || Boolean(target.blocked) || !target.key.startsWith('item:');
+    toggle.disabled = !account || (!active && !Object.values(state.rules).some(rule => rule.mode !== 'protected'));
+    requestPrice.hidden = !target || (!target.pokemon && !target.key.startsWith('item:'));
     requestPrice.disabled = Boolean(request);
+    const rulesList = get('assistant-rules');
+    if (!rulesList.contains(document.activeElement)) rulesList.replaceChildren(...targets
+      .filter(entry => state?.rules[entry.key] && state.rules[entry.key].mode !== 'protected')
+      .map(entry => actionButton(entry.name + ' · ' + modes[state.rules[entry.key].mode], () => {
+        search.value = '';
+        preferred = {key: account.key, target: entry.key};
+        render();
+      })));
+    renderListings(account);
 
     const entries = Object.entries(state?.operations ?? {}).sort((a, b) => b[1].timestamp - a[1].timestamp);
     const current = entries.filter(([, operation]) => operation.timestamp > (state?.started ?? 0));
@@ -515,30 +706,104 @@ export function createAssistant(get, invoke, events) {
     if (!operations.contains(document.activeElement)) {
       operations.replaceChildren(...entries.slice(0, 40).map(([id, operation]) => operationRow(account, state, id, operation)));
     }
-    const priceKey = target && JSON.stringify([account.key, target.key]);
+    const priceKey = target && JSON.stringify([account.key, target.pokemon ? target.id : target.key]);
     const detail = get('assistant-quote-detail');
-    detail.textContent = '';
+    const targetCard = get('assistant-target-card');
     const selectedQuote = quotes.get(priceKey);
-    if (selectedQuote && target) {
-      const rule = state.rules[target.key] ?? {currency: 'coins', margin: 2000};
-      const reference = itemReference(selectedQuote.sales ?? [], target.quotes?.[rule.currency], rule.currency);
-      detail.textContent = selectedQuote.error ?? reference.reason
-        ?? ('Referência conservadora: ' + money(reference.reference, rule.currency) + ' por unidade · '
-          + reference.transactions + ' transações · ' + reference.volume + ' unidades vendidas em sete dias.');
-      if (reference.reference) {
-        const ceilings = Object.keys(target.caps).flatMap(currency => {
-          const value = suggestedBuyCeiling(reference.reference, rule, currency);
-          return value == null ? [] : [money(value, currency)];
-        });
-        if (ceilings.length) detail.textContent += ' Teto sugerido por unidade no Rotom · ' + ceilings.join(' / ') + '.';
-      }
+    const gemsOnly = target?.gemsOnly || selectedQuote?.profile?.gemsOnly;
+    if (target) {
+      const choice = form.elements.currency;
+      choice.querySelector('[value="coins"]').disabled = Boolean(gemsOnly);
+      if (gemsOnly) choice.value = 'gems';
     }
+    targetCard.replaceChildren(...(target ? [asset([target.name, target.pokemon ? target.location
+      : target.stock != null ? Math.max(0, target.stock - (target.locked ?? 0)) + ' livres no inventário' : ''].filter(Boolean).join(' · '),
+    selectedQuote?.portrait ?? target.icon)] : []));
+    detail.textContent = '';
+    if (!target || requestPrice.hidden) return;
+    if (autoQuote !== priceKey) {
+      autoQuote = priceKey;
+      clearTimeout(quoteTimer);
+      quoteTimer = setTimeout(() => {
+        if (view.getClientRects().length && autoQuote === priceKey) void listening.then(() => queryTarget(account, target, priceKey));
+      }, 350);
+    }
+    if (request?.key === priceKey) detail.textContent = 'Consultando vitrine e vendas recentes…';
+    if (target.blocked && target.pokemon) detail.textContent = target.blocked;
+    const mode = form.elements.mode.value;
+    const currency = gemsOnly ? 'gems' : form.elements.currency.value || 'coins';
+    const marketCurrency = marketCurrencies[currency];
+    const rule = {mode, currency, margin: Math.round(form.elements.margin.valueAsNumber * 100) || 0,
+      exchange: form.elements.exchange.valueAsNumber || null};
+    const statedCost = form.elements.cost.valueAsNumber;
+    const costCurrency = form.elements.costCurrency.value;
+    const days = form.elements.days.valueAsNumber || 1;
+    const dailyFee = selectedQuote?.rules?.dailyFee ?? snapshot.daily_fee ?? 100_000;
+    const minimum = snapshot.minimums?.[currency] ?? 1;
+    const receipts = [...(purchases.get(account.key)?.values() ?? [])];
+    const actual = target.pokemon ? receipts.find(row => row.pokemon_id === target.id) : undefined;
+    const costs = actual && actual.price ? [{price: actual.price, quantity: 1, currency: actual.currency, source: 'Compra confirmada'}]
+      : integer(statedCost) ? [{price: statedCost, quantity: 1, currency: costCurrency, source: 'Custo informado'}]
+      : Object.entries(target.caps ?? {}).map(([purchaseCurrency, price]) => ({price, quantity: 1, currency: purchaseCurrency}));
+    let suggested;
+    let reliable = false;
+    if (selectedQuote?.profile) {
+      const estimate = estimateFor(selectedQuote, marketCurrency, minimum);
+      suggested = estimate.suggested;
+      reliable = estimate.confidence !== 'Baixa' && estimate.soldCount >= 2 && !selectedQuote.listingsIncomplete
+        && !selectedQuote.incomplete?.includes(marketCurrency);
+      detail.textContent += ' ' + [suggested && 'Preço de referência ' + money(suggested, currency),
+        pokemonMarketSignal(estimate, {partial: !reliable})].filter(Boolean).join(' · ');
+    } else if (selectedQuote && !target.pokemon) {
+      const advice = itemAdvice(selectedQuote, false, currency, target.quotes?.[currency]);
+      suggested = advice.price;
+      reliable = advice.reliable;
+      detail.textContent = [suggested && 'Referência por unidade ' + money(suggested, currency), advice.detail].filter(Boolean).join(' · ');
+      const ceilings = suggested && Object.keys(target.caps ?? {}).flatMap(unit => {
+        const value = suggestedBuyCeiling(suggested, rule, unit, snapshot.gold_fee_pct);
+        return value == null ? [] : [money(value, unit)];
+      });
+      if (ceilings?.length) detail.textContent += ' · Teto sugerido por unidade no Rotom · ' + ceilings.join(' / ') + '.';
+    } else if (selectedQuote?.error) detail.textContent = selectedQuote.error;
+    if (target.pokemon) detail.textContent += ' · Estadia de ' + days + ' dia(s) por ' + money(days * dailyFee, 'coins') + '.';
+    const floors = costs.map(cost => ({cost, floor: resaleFloor(cost, rule, {pokemon: target.pokemon, days, dailyFee, minimum, goldFeePct: snapshot.gold_fee_pct})}));
+    for (const {cost, floor} of floors) {
+      if (floor == null) {
+        detail.textContent += ' · Informe Coins por Gema para calcular o retorno líquido.';
+        continue;
+      }
+      const price = suggested >= floor ? suggested : floor;
+      const receipt = tradeReceipt(price, 1, currency, target.pokemon, days, dailyFee, snapshot.gold_fee_pct);
+      if (!receipt) continue;
+      const converted = currency !== cost.currency || target.pokemon && currency === 'gems';
+      const factor = unit => converted && unit === 'gems' ? BigInt(rule.exchange) : 1n;
+      const profit = BigInt(receipt.net) * factor(currency) - BigInt(cost.price) * factor(cost.currency) - BigInt(receipt.dailyCoins);
+      detail.textContent += ' · ' + (cost.source ?? 'Ao comprar por') + ' ' + money(cost.price, cost.currency)
+        + ' · Piso ' + money(floor, currency) + ' · Proposta ' + money(price, currency)
+        + ' · ' + money(receipt.net, currency) + ' líquido após comissão'
+        + ' · Lucro estimado ' + money(profit, converted ? 'coins' : currency)
+        + (suggested && suggested < floor ? ' · Aguardar preço compatível com o retorno.' : '.');
+    }
+    if (!costs.length) detail.textContent += ' · Informe o custo de compra para calcular o piso e o lucro.';
+    const floor = floors.find(entry => entry.cost.source)?.floor;
+    const existing = snapshot.listings?.items.some(entry => target.pokemon ? entry.pokemonId === target.id : entry.itemId === target.id);
+    const reserve = Math.max(0, form.elements.reserve.valueAsNumber || 0);
+    const available = target.pokemon || target.stock > Math.max(reserve, target.locked ?? 0);
+    if (!target.blocked && available && !existing && floor != null && suggested >= floor && reliable
+      && selectedQuote.received > Date.now() - 30 * 60_000 && snapshot.listings?.count < 20 && mode !== 'protected') {
+      targetCard.append(actionButton('Preparar anúncio lucrativo', () => gameAction(account, {action: 'prepare',
+        id: target.id, pokemon: Boolean(target.pokemon), price: suggested, quantity: 1, currency: marketCurrency, days, reserve})));
+    }
+  }
+
+  function queryTarget(account, target, key) {
+    query(account, key, target.pokemon ? {pokemonId: target.id} : {itemId: target.id});
   }
 
   function query(account, key, identifiers) {
     if (request || selectedAccount()?.key !== account.key) return;
     const cached = quotes.get(key);
-    if (cached && Date.now() - cached.received < 60_000) return;
+    if (cached && !cached.error && Date.now() - cached.received < 60_000) return;
     const task = {id: ++requestId, account, key};
     request = task;
     task.timeout = setTimeout(() => finish(task, {error: 'O Mercado demorou para responder.'}), 18_000);
@@ -552,31 +817,43 @@ export function createAssistant(get, invoke, events) {
     clearTimeout(task.timeout);
     request = undefined;
     if (accounts.get(task.account.index)?.key === task.account.key) {
-      if (quotes.size >= 32) quotes.delete(quotes.keys().next().value);
+      if (quotes.size >= 64) quotes.delete(quotes.keys().next().value);
       quotes.set(task.key, {...reply, received: Date.now()});
     }
-    if (!view.hidden) render();
+    if (!view.hidden) {
+      if (autoQuote !== task.key) autoQuote = undefined;
+      render();
+    }
   }
 
   const listening = events.listen('deck-pokemon-market', ({payload: [index, reply]}) => {
     if (request?.id === reply.requestId && request.account.index === index) finish(request, reply);
   });
-  targetSelect.addEventListener('change', () => render());
+  targetSelect.addEventListener('change', () => {
+    preferred = {key: selectedAccount()?.key, target: targetSelect.value};
+    render();
+  });
+  search.addEventListener('input', () => render());
+  form.addEventListener('input', () => render());
+  get('assistant-listings-refresh').addEventListener('click', () => refreshListings(selectedAccount(), true));
+  setInterval(() => {
+    if (view.getClientRects().length && !document.hidden) refreshListings(selectedAccount(), true);
+  }, 60_000);
   requestPrice.addEventListener('click', async () => {
     const account = selectedAccount();
-    const target = account?.snapshot.targets.find(entry => entry.key === targetSelect.value);
-    if (!target || target.blocked) return;
+    const target = targetList(account?.snapshot).find(entry => entry.key === targetSelect.value);
+    if (!target) return;
     await listening;
-    query(account, JSON.stringify([account.key, target.key]), {itemId: target.id});
+    queryTarget(account, target, JSON.stringify([account.key, target.pokemon ? target.id : target.key]));
   });
   form.addEventListener('submit', event => {
     event.preventDefault();
     const account = selectedAccount();
-    const target = account?.snapshot.targets.find(entry => entry.key === targetSelect.value);
+    const target = targetList(account?.snapshot).find(entry => entry.key === targetSelect.value);
     if (!target || target.blocked) return;
-    const {mode, currency, margin, reserve, exchange} = form.elements;
+    const {mode, currency, margin, reserve, exchange, days, cost, costCurrency} = form.elements;
     const rule = {mode: mode.value, currency: currency.value, margin: Math.round(margin.valueAsNumber * 100),
-      reserve: reserve.valueAsNumber, exchange: exchange.valueAsNumber || null};
+      reserve: reserve.valueAsNumber, exchange: exchange.valueAsNumber || null, days: days.valueAsNumber || 1, cost: cost.valueAsNumber || null, costCurrency: costCurrency.value};
     if (!integer(rule.margin, 0) || !integer(rule.reserve, 0) || (rule.exchange != null && !integer(rule.exchange))) return;
     const state = structuredClone(read(account.key));
     state.rules[target.key] = rule;
@@ -595,7 +872,7 @@ export function createAssistant(get, invoke, events) {
     if (last && last.until == null) last.until = now;
     else {
       const rules = activeRules(account, state);
-      if (!Object.keys(rules).length) return;
+      if (!Object.values(state.rules).some(rule => rule.mode !== 'protected')) return;
       state.started = now;
       state.windows.push({from: now, rules});
     }
@@ -606,10 +883,15 @@ export function createAssistant(get, invoke, events) {
     }
   });
   return {
-    updateAccount, ingest,
+    updateAccount, ingest, isActive,
     show(index) {
+      if (selected !== index) {
+        preferred = undefined;
+        search.value = '';
+      }
       selected = index;
       render();
+      refreshListings(selectedAccount());
     },
   };
 }

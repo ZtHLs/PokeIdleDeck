@@ -39,9 +39,12 @@
   let rotomState;
   let assistantMarketQuote;
   let assistantListings;
+  const assistantListedPokemon = new Map();
   let assistantSignature;
   let assistantScheduled;
   let assistantQuoteTime = 0;
+  let assistantListingRequest = 0;
+  let assistantIcons;
   let marketCombat;
 
   function updateRotom(event) {
@@ -66,7 +69,7 @@
       assistantScheduled = undefined;
       if (!trainer || !assistantTrainerId || gameSocket?.readyState !== WebSocket.OPEN) return;
       const targets = new Map();
-      for (const rule of (rotomState?.rules ?? []).slice(0, 50)) {
+      for (const rule of (rotomState?.rules ?? [])) {
         const id = positiveInteger(rule?.targetId);
         const name = clean(rule?.targetName);
         if (!name) continue;
@@ -98,6 +101,35 @@
             gems: {lowest: positiveInteger(summary.minOrb), time: assistantQuoteTime}} : undefined,
         });
       }
+      for (const [id, item] of itemCatalogById) {
+        const key = 'item:' + id;
+        const stock = verifiedQuantity(inventory?.[id] ?? 0);
+        if (!targets.has(key) && !stock) continue;
+        const locked = verifiedQuantity(inventoryLocks?.[id] ?? 0);
+        const name = clean(item.nome);
+        if (!name) continue;
+        const previous = targets.get(key);
+        targets.set(key, {key, id, name, caps: {}, stock, locked, ...previous,
+          icon: assistantItemIcon(id),
+          blocked: previous?.blocked ?? (['casa', 'bicicleta'].includes(item.categoria) ? 'Ativo individual do jogo'
+            : stock > 0 && stock === locked ? 'Todas as unidades estão presas no jogo' : undefined)});
+      }
+      const pokemon = [];
+      for (const entry of ownedPokemon.values()) {
+        const id = positiveInteger(entry.id);
+        const name = clean(entry.nome);
+        if (!id || !name) continue;
+        const location = pokemonLocation(entry) ?? 'Reserva';
+        const key = 'owned:' + id;
+        const speciesId = positiveInteger(entry.speciesId);
+        const listed = assistantListings?.items.some(listing => listing.pokemonId === id);
+        const inHouse = houses?.lista?.some(house => house.postos?.some(value => Number(value) === id));
+        const blocked = listed ? 'Já anunciado'
+          : location !== 'Reserva' ? location + ' protegida'
+          : entry.starter || entry.heldItemId || entry.skinId || entry.skin || inHouse ? 'Pokémon protegido ou em uso' : undefined;
+        pokemon.push({key, id, speciesId, name, caps: {}, pokemon: true, location, blocked,
+          gemsOnly: Boolean(entry.shiny), level: entry.level ?? entry.nivel});
+      }
       const config = rotomState?.config;
       for (const [field, flag, label] of [['Shiny', 'snipeAnyShiny', 'Radar Shiny'], ['P5', 'snipeAnyP5', 'Radar P5'],
         ['Note', 'snipeByNote', 'Radar por nota']]) {
@@ -110,13 +142,139 @@
       }
       const snapshot = {trainer: trainer.name, trainer_id: assistantTrainerId, initialized: Boolean(rotomState),
         enabled: rotomState?.enabled === true, targets: [...targets.values()], listings: assistantListings,
-        daily_fee: pokemonMarketRules?.dailyFee,
+        daily_fee: pokemonMarketRules?.dailyFee, gold_fee_pct: goldFeePct,
         minimums: {coins: pokemonMarketRules?.goldMinimum, gems: pokemonMarketRules?.orbMinimum}};
-      const signature = JSON.stringify(snapshot);
+      const signature = JSON.stringify([snapshot, pokemon]);
       if (signature === assistantSignature) return;
       assistantSignature = signature;
-      report('assistant', {snapshot});
+      report('assistant', {snapshot: {...snapshot, pokemon}});
     }, 350);
+  }
+  function assistantItemIcon(id) {
+    const item = itemCatalogById.get(id);
+    return gameIcon(assistantIcons?.[id]) ?? gameIcon(itemIcons.get(id)) ?? gameIcon(item?.icon ?? item?.icone);
+  }
+
+  function refreshAssistantListings() {
+    if (gameSocket?.readyState !== WebSocket.OPEN || Date.now() - assistantListingRequest < 2500) return;
+    assistantListingRequest = Date.now();
+    try { gameSocket.send(JSON.stringify({t: 'market.meus'})); } catch {}
+  }
+
+  function openCommunity() {
+    const button = document.querySelector('[data-modal="community"]');
+    const market = document.querySelector('#cm-meus');
+    if (!market?.getClientRects().length) button?.click();
+    return document.querySelector('#cm-meus');
+  }
+
+  function setMarketInput(input, value) {
+    if (!input || input.disabled || !Number.isSafeInteger(value) || value < Number(input.min) || value > Number(input.max)) return false;
+    input.value = String(value);
+    input.dispatchEvent(new Event('input', {bubbles: true}));
+    return input.valueAsNumber === value;
+  }
+
+  function prepareMarketPrice(command) {
+    const price = document.querySelector('.cm-folha #cm-preco');
+    const currency = document.querySelector('.cm-folha .cm-moedas [data-moeda="' + command.currency + '"]');
+    if (!price || !currency || currency.disabled) return;
+    currency.click();
+    const quantity = document.querySelector('.cm-folha #qtd-num');
+    if ((quantity && !setMarketInput(quantity, command.quantity)) || (!quantity && command.quantity > 1)
+      || !setMarketInput(price, command.price)) return;
+    if (command.action !== 'prepare' || !command.pokemon) return;
+    const confirmPrice = document.querySelector('.cm-folha #cm-publicar');
+    if (!confirmPrice) return;
+    confirmPrice.addEventListener('click', () => watchMarketDays(command.days), {once: true});
+  }
+
+  function watchMarketDays(duration) {
+    const apply = () => setMarketInput(document.querySelector('.cm-folha #cm-dias, #cm-dias'), duration);
+    if (apply()) return;
+    const observer = new MutationObserver(() => {
+      if (!apply()) return;
+      observer.disconnect();
+      clearTimeout(timeout);
+    });
+    const timeout = setTimeout(() => observer.disconnect(), 15_000);
+    observer.observe(document.body, {childList: true, subtree: true});
+  }
+
+  let pendingListingAction;
+
+  Object.defineProperty(window, 'idleDeckAssistantMarket', {
+    value(trainerId, command) {
+      if (!trainer || assistantTrainerId !== trainerId || gameSocket?.readyState !== WebSocket.OPEN) return;
+      if (command.action === 'refresh') return refreshAssistantListings();
+      if (!positiveInteger(command.id)) return;
+      if (command.action === 'edit' || command.action === 'prepare') {
+        if (!['gold', 'orb'].includes(command.currency) || !positiveInteger(command.price)) return;
+      }
+      if (command.action === 'edit' || command.action === 'remove' || command.action === 'listings') {
+        const mine = openCommunity();
+        if (!mine) return;
+        if (command.action !== 'listings') pendingListingAction = {command, trainerId, socket: gameSocket, expires: Date.now() + 6000};
+        if (mine.classList.contains('on')) {
+          try { gameSocket.send(JSON.stringify({t: 'market.meus'})); } catch {}
+        } else mine.click();
+        return;
+      }
+      if (command.action !== 'prepare' || !positiveInteger(command.quantity)) return;
+      if (command.pokemon) {
+        const pokemon = ownedPokemon.get(command.id);
+        if (!pokemon || pokemonLocation(pokemon) || pokemon.starter || pokemon.heldItemId || pokemon.skinId || pokemon.skin
+          || houses?.lista?.some(house => house.postos?.some(value => Number(value) === command.id))
+          || assistantListings?.items.some(entry => entry.pokemonId === command.id)) return;
+      } else {
+        const stock = verifiedQuantity(inventory?.[command.id]);
+        const locked = verifiedQuantity(inventoryLocks?.[command.id] ?? 0);
+        if (stock == null || locked == null || command.quantity > stock - Math.max(locked, command.reserve ?? 0)) return;
+      }
+      if (!openCommunity()) return;
+      document.querySelector('#cm-anunciar')?.click();
+      document.querySelector('.cm-folha [data-tipo="' + (command.pokemon ? 'pokemon' : 'item') + '"]')?.click();
+      const selector = command.pokemon ? '[data-chave="cm-sel' + command.id + '"]'
+        : 'button[data-id="' + command.id + '"]:not(.todo-preso)';
+      const grade = document.querySelector(command.pokemon ? '#cm-pks' : '#cm-itens');
+      if (!grade) return;
+      const pick = () => {
+        if (assistantTrainerId !== trainerId || !grade.isConnected) return false;
+        const target = grade.querySelector(selector);
+        if (!target) return false;
+        target.click();
+        prepareMarketPrice(command);
+        return true;
+      };
+      if (pick()) return;
+      const observer = new MutationObserver(() => { if (pick() || !grade.isConnected) observer.disconnect(); });
+      observer.observe(grade, {childList: true, subtree: true});
+      setTimeout(() => observer.disconnect(), 3500);
+    },
+  });
+
+  function runListingAction(lines) {
+    const task = pendingListingAction;
+    pendingListingAction = undefined;
+    if (!task || task.trainerId !== assistantTrainerId || task.socket !== gameSocket || task.expires < Date.now()) return;
+    const visible = lines.filter(line => line?.tipo !== 'diamante');
+    const index = visible.findIndex(line => line.id === task.command.id
+      && (!line.estado || line.estado === 'aberto'));
+    if (index < 0) return;
+    setTimeout(() => {
+      if (task.trainerId !== assistantTrainerId || task.socket !== gameSocket) return;
+      if (!document.querySelector('#cm-meus.on')?.getClientRects().length) return;
+      const cards = document.querySelectorAll('#cm-lista > .cm-card');
+      if (cards.length !== visible.length) return;
+      const card = cards[index];
+      const buttons = card.querySelectorAll('.cm-botoes > .cm-btn');
+      if (buttons.length !== 2 || !buttons[1].classList.contains('perigo')) return;
+      if (task.command.action === 'remove') buttons[1].click();
+      else if (!buttons[0].disabled) {
+        buttons[0].click();
+        prepareMarketPrice({...task.command, quantity: 1});
+      }
+    }, 0);
   }
   let gameSocket;
   let inventory;
@@ -906,7 +1064,7 @@
       const previous = ownedPokemon.get(id) ?? {};
       for (const field of ['id', 'speciesId', 'nome', 'apelido', 'level', 'nivel', 'slot', 'shiny',
         'potencia', 'quality', 'qualidade', 'ivs', 'iv', 'ivTotal', 'nota', 'refino', 'refinoTotal',
-        'tmAoe', 'tm_aoe', 'tmElemental', 'tm_elemental', 'tmFisico', 'ginasio', 'looktype', 'lookShiny', 'notaPotencial']) {
+        'starter', 'heldItemId', 'skinId', 'skin', 'tmAoe', 'tm_aoe', 'tmElemental', 'tm_elemental', 'tmFisico', 'ginasio', 'looktype', 'lookShiny', 'notaPotencial']) {
         if (Object.hasOwn(pokemon, field)) previous[field] = pokemon[field];
       }
       ownedPokemon.set(id, previous);
@@ -1173,7 +1331,10 @@
     if (query.itemId) {
       pokemonMarketQuery = undefined;
       report('pokemon_market', {requestId: query.requestId, itemId: query.itemId,
-        sales: query.sales, incomplete: [...query.failed]});
+        sales: query.sales, quotes: assistantMarketQuote?.[query.itemId] && {
+          coins: {lowest: positiveInteger(assistantMarketQuote[query.itemId].minGold), time: assistantQuoteTime},
+          gems: {lowest: positiveInteger(assistantMarketQuote[query.itemId].minOrb), time: assistantQuoteTime},
+        }, incomplete: [...query.failed]});
       return;
     }
     const catalog = query.catalog ?? await marketBudget(getScoreCatalog(), 1800);
@@ -1194,12 +1355,12 @@
     };
     const profile = profileOf(query.pokemon);
     profile.gemsOnly = profile.shiny || Boolean(catalog?.pokemonSoEmGemas?.(query.pokemon));
-    profile.location = pokemonLocation(query.pokemon);
+    profile.location = pokemonLocation(query.pokemon) ?? (query.ownListing ? 'Anunciado' : 'Reserva');
     pokemonMarketQuery = undefined;
     const sales = query.sales.map(({ficha, ...line}) => ({...profileOf(ficha), ...line}));
     const listings = query.listings.map(({ficha, ...line}) => ({...profileOf(ficha), ...line}));
     report('pokemon_market', {requestId: query.requestId, profile, portrait, sales, listings, rules: {...pokemonMarketRules, goldFeePct},
-      bounds: query.bounds ?? pokemonMarketBounds(profile), listingsIncomplete: query.listingsIncomplete, incomplete: [...query.failed]});
+      ownListing: query.ownListing, bounds: query.bounds ?? pokemonMarketBounds(profile), listingsIncomplete: query.listingsIncomplete, incomplete: [...query.failed]});
   }
 
   function receivePokemonMarket(packet) {
@@ -1247,10 +1408,14 @@
   function sendPokemonSelection(requestId) {
     const pokemon = [];
     for (const entry of ownedPokemon.values()) {
-      const location = pokemonLocation(entry);
-      if (!location || !clean(entry.nome)) continue;
+      const location = assistantListings?.items.some(listing => listing.pokemonId === entry.id)
+        ? 'Anunciado' : pokemonLocation(entry);
+      if (!clean(entry.nome)) continue;
       const {id, name, nickname, level, shiny, score} = pokemonProfile(entry);
-      pokemon.push({id, name, nickname, level, shiny, score, location});
+      pokemon.push({id, name, nickname, level, shiny, score, location: location ?? 'Reserva'});
+    }
+    for (const {pokemonId, name, level, shiny} of assistantListings?.items ?? []) {
+      if (pokemonId && !ownedPokemon.has(pokemonId)) pokemon.push({id: pokemonId, name, level, shiny, location: 'Anunciado'});
     }
     report('pokemon_market', {requestId, pokemon});
     if (pokemon.some(entry => entry.score == null)) {
@@ -1306,12 +1471,17 @@
         sendPokemonSelection(requestId);
         return true;
       }
-      const pokemon = ownedPokemon.get(pokemonId);
-      if (itemId != null ? !itemCatalogById.has(itemId) : !pokemon || !pokemonLocation(pokemon) || !clean(pokemon.nome)) {
-        report('pokemon_market', {requestId, error: 'Este Pokémon saiu da Coleção ou da Equipe. Atualize a lista.'});
+      const ownListing = assistantListings?.items.find(entry => entry.pokemonId === pokemonId);
+      const pokemon = ownListing && assistantListedPokemon.get(pokemonId) || ownedPokemon.get(pokemonId);
+      if (itemId != null ? !itemCatalogById.has(itemId) : !pokemon || !clean(pokemon.nome)) {
+        report('pokemon_market', {requestId, error: itemId == null
+          ? 'Este Pokémon saiu da lista de ativos da conta.' : 'Este item saiu do catálogo do Mercado.'});
         return true;
       }
-      const query = {requestId, itemId, pokemon: pokemon && {...pokemon}, profile: pokemon && pokemonProfile(pokemon),
+      if (itemId != null && Date.now() - assistantQuoteTime > 60_000) {
+        try { gameSocket.send(JSON.stringify({t: 'market.itens'})); } catch {}
+      }
+      const query = {requestId, itemId, ownListing, pokemon: pokemon && {...pokemon}, profile: pokemon && pokemonProfile(pokemon),
         pending: new Map(), sales: [], seen: new Set(), failed: new Set(),
         listingPending: itemId == null, listings: [], listingsSeen: new Set()};
       pokemonMarketQuery = query;
@@ -1429,10 +1599,10 @@
     if (!/^(batalha|campo(?:\.init)?|estado|welcome|market)$/.test(kind)) return;
     if (kind === 'batalha') {
       markCombat();
-      if (!/"(?:hunt|levelup|capturado|spawn|bola|morte|fugiu|marketVendido|marketComprado(?:Lote)?|evento|diaSazonal)"/.test(text)) return;
+      if (!/"(?:hunt|levelup|capturado|spawn|bola|morte|fugiu|market(?:Vendido|Comprado(?:Lote)?|Criado|Cancelado|Editado|Estendido|Expirou|Devolvido)|evento|diaSazonal)"/.test(text)) return;
     }
     if (kind === 'market' && !/"aba"\s*:\s*"(?:historico(?:Compras)?|meus)"/.test(text)
-      && (!(marketQuoteQuery || (rotomState?.rules.length && Date.now() - assistantQuoteTime >= 60_000))
+      && (!(marketQuoteQuery || (pokemonMarketQuery?.itemId || Date.now() - assistantQuoteTime >= 60_000))
         || !/"aba"\s*:\s*"itens"/.test(text))
       && (!(marketListingRequest || nativeMarketListingUntil) || !/"aba"\s*:\s*"vitrine"/.test(text))
       && (!pokemonMarketQuery || !/"aba"\s*:\s*"historicoGlobal"/.test(text))) return;
@@ -1468,6 +1638,12 @@
       assistantMarketQuote = undefined;
       assistantListings = undefined;
       assistantQuoteTime = 0;
+      assistantListingRequest = 0;
+      assistantListedPokemon.clear();
+      void loadItemIcons().then(icons => {
+        assistantIcons = icons;
+        scheduleAssistant();
+      });
       identify(state?.nick, state?.level);
       scheduleAssistant();
       if (trainer) report('connected', {name: trainer.name});
@@ -1477,6 +1653,7 @@
       publishSeasonalDay(state, true);
       marketSync.clear();
       setTimeout(() => {
+        refreshAssistantListings();
         for (const history of marketRequests.keys()) requestMarketHistory(history);
       }, 0);
       publishBalances(state, true);
@@ -1511,7 +1688,7 @@
       if (ultraRequested) setTimeout(activateUltra, 0);
     } else if (kind === 'market') {
       if (packet.aba === 'itens') {
-        if (rotomState?.rules.length && Date.now() - assistantQuoteTime >= 60_000) {
+        if (packet.resumo && typeof packet.resumo === 'object') {
           assistantMarketQuote = packet.resumo;
           assistantQuoteTime = Date.now();
           scheduleAssistant();
@@ -1519,12 +1696,20 @@
         receiveMarketQuotes(packet);
       }
       else if (packet.aba === 'meus' && Array.isArray(packet.linhas)) {
+        runListingAction(packet.linhas);
+        assistantListedPokemon.clear();
         assistantListings = {count: verifiedQuantity(packet.total) ?? packet.linhas.length,
           items: packet.linhas.slice(0, 25).flatMap(line => {
             const id = positiveInteger(line.id);
             const itemId = line.tipo === 'item' && positiveInteger(line.itemId);
             const pokemonId = line.tipo === 'pokemon' && positiveInteger(line.pokemonId ?? line.ficha?.id);
-            return id && (itemId || pokemonId) ? [{id, itemId, pokemonId, remaining: positiveInteger(line.qtd)}] : [];
+            if (!id || (!itemId && !pokemonId) || (line.estado && line.estado !== 'aberto')) return [];
+            const ficha = line.ficha ?? {};
+            const name = clean(ficha.nome ?? ficha.name ?? itemCatalogById.get(itemId)?.nome) ?? 'Anúncio #' + id;
+            if (pokemonId) assistantListedPokemon.set(pokemonId, {...ficha, id: pokemonId, nome: name});
+            return [{id, itemId, pokemonId, name, shiny: Boolean(ficha.shiny), level: number(ficha.level),
+              remaining: positiveInteger(line.qtd) ?? 1, price: positiveInteger(line.preco),
+              currency: line.moeda, expires: positiveInteger(line.expiraEm), icon: assistantItemIcon(itemId)}];
           })};
         scheduleAssistant();
       }
@@ -1535,8 +1720,7 @@
       updateMarketInventory(packet.estado);
       assistantTrainerId = positiveInteger(packet.estado?.id) ?? assistantTrainerId;
       identify(packet.estado?.nick ?? trainer?.name, packet.estado?.level ?? trainer?.level);
-      if (rotomState?.rules.length && (Object.hasOwn(packet.estado ?? {}, 'items')
-        || Object.hasOwn(packet.estado ?? {}, 'automation'))) scheduleAssistant();
+
       updateMarketFee(packet.estado);
       publishGlobalEvent(packet.estado);
       publishSeasonalDay(packet.estado, Boolean(packet.estado?.cheio));
@@ -1544,6 +1728,7 @@
       updateUltraStats(packet.estado);
       updateTeam(packet.estado);
       updateOwnedPokemon(packet.estado);
+      if (['items', 'automation', 'activeId', 'pokemons', 'pkMud', 'pkFora', 'casa'].some(key => Object.hasOwn(packet.estado ?? {}, key))) scheduleAssistant();
       updatePosition(packet.estado);
       resolveScores(packet.estado);
     } else if (kind === 'campo' || kind === 'campo.init') {
@@ -1574,6 +1759,8 @@
           publishGlobalEvent(item, true);
         } else if (item.k === 'diaSazonal' && item.fim != null) {
           publishSeasonalDay({diaSazonal: item});
+        } else if (['marketCriado', 'marketCancelado', 'marketEditado', 'marketEstendido', 'marketExpirou', 'marketDevolvido'].includes(item.k)) {
+          refreshAssistantListings();
         } else if (item.k === 'marketVendido') {
           if (trainer) {
             const price = Number(item.valor);
@@ -1584,6 +1771,7 @@
             });
           }
           requestMarketHistory('sales');
+          refreshAssistantListings();
         } else if (item.k === 'marketComprado' || item.k === 'marketCompradoLote') {
           if (trainer && (item.k === 'marketComprado' || positiveInteger(item.qtd))) {
             report('purchase', {item: clean(item.descricao) ?? clean(itemCatalogById.get(Number(item.itemId))?.nome),

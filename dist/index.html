@@ -87,30 +87,41 @@
       </div>
     </section>
     <section id="market-assistant" aria-label="Assistente" hidden>
-      <h3>Alvos do Rotom</h3>
+      <h3>Assistente de mercado</h3>
       <p id="assistant-status" role="status"></p>
       <div class="assistant-controls">
-        <select id="assistant-target" aria-label="Alvo do Rotom" disabled></select>
+        <input id="assistant-search" type="search" aria-label="Buscar item ou Pokémon" placeholder="Buscar item ou Pokémon">
+        <select id="assistant-target" aria-label="Item ou Pokémon" disabled></select>
         <button type="button" id="assistant-toggle" disabled>Iniciar assistente</button>
         <button type="button" id="assistant-price" hidden>Consultar preço</button>
       </div>
+      <div id="assistant-target-card" class="assistant-asset"></div>
+      <div id="assistant-rules" class="assistant-controls" aria-label="Alvos acompanhados"></div>
       <p id="assistant-skipped"></p>
       <p id="assistant-quote-detail" role="status"></p>
       <form id="assistant-rule" hidden aria-label="Regra do alvo">
         <label>Autorização <select name="mode">
-          <option value="protected">Protegido</option><option value="manual">Manual</option><option value="automatic">Automático</option>
+          <option value="protected">Protegido</option><option value="manual">Manual</option><option value="automatic">Preço automático</option>
         </select></label>
         <label>Moeda de venda <select name="currency">
           <option value="coins">Coins</option><option value="gems">Gemas</option>
         </select></label>
         <label>Retorno líquido mínimo (%) <input name="margin" type="number" min="0" max="10000" step="0.01" required></label>
         <label>Reserva pessoal <input name="reserve" type="number" min="0" max="4294967295" step="1" required></label>
+        <label>Custo de compra por unidade <input name="cost" type="number" min="1" max="9007199254740991" step="1"></label>
+        <label>Moeda do custo <select name="costCurrency"><option value="coins">Coins</option><option value="gems">Gemas</option></select></label>
+        <label>Dias no mercado <input name="days" type="number" min="1" max="30" value="1" required></label>
         <label>Coins por Gema (opcional) <input name="exchange" type="number" min="1" max="9007199254740991" step="1"></label>
         <button type="submit">Salvar regra</button>
       </form>
       <p id="assistant-summary" role="status"></p>
+      <div class="page-heading">
+        <h3>Meus anúncios</h3>
+        <button type="button" id="assistant-listings-refresh">Atualizar anúncios</button>
+      </div>
+      <p id="assistant-listings-status" role="status"></p>
+      <ul id="assistant-listings"></ul>
       <h3>Operações</h3>
-      <p>A conferência e a publicação são feitas no Mercado do jogo enquanto o recibo e a confirmação do anúncio aguardam validação em sessão autenticada.</p>
       <p id="assistant-metrics"></p>
       <div class="market-table assistant-table">
         <table>
@@ -181,13 +192,15 @@
         <section id="pokemon-market-roster-panel" role="tabpanel" aria-labelledby="pokemon-market-roster-tab" hidden></section>
       </dialog>
       <div id="pokemon-market-picker-home">
-        <section id="pokemon-market-picker" aria-label="Pokémon da Equipe e Coleção">
+        <section id="pokemon-market-picker" aria-label="Pokémon da conta e anúncios">
           <div class="market-pokemon-picker">
             <input type="search" id="pokemon-market-search" aria-label="Buscar Pokémon" placeholder="Nome ou apelido" disabled>
             <select id="pokemon-market-location" aria-label="Local do Pokémon" disabled>
-              <option value="all">Equipe e Coleção</option>
+              <option value="all">Todos os Pokémon</option>
               <option value="Coleção">Só Coleção</option>
               <option value="Equipe">Só Equipe</option>
+              <option value="Reserva">Só Reserva</option>
+              <option value="Anunciado">Só Anunciados</option>
             </select>
             <select id="pokemon-market-sort" aria-label="Ordenar Pokémon" disabled>
               <option value="score">Maior nota</option>
@@ -209,8 +222,12 @@
       <h2>Logs</h2>
       <div class="log-options">
         <label class="presence-setting"><input type="checkbox" id="discord-activity"> Anti-AFK do dispositivo</label>
-        <details id="activity-notifications">
-          <summary>Notificações</summary>
+        <button type="button" id="activity-notifications-open" aria-haspopup="dialog" aria-controls="activity-notifications">Notificações</button>
+        <dialog id="activity-notifications" aria-labelledby="activity-notifications-title">
+          <div class="pokemon-market-dialog-heading">
+            <h3 id="activity-notifications-title">Notificações dos logs</h3>
+            <form method="dialog"><button>Fechar</button></form>
+          </div>
           <fieldset disabled aria-label="Categorias de notificação">
             <label><input type="checkbox" value="capture"> Captura de Pokémon · Nota 3,500+</label>
             <label><input type="checkbox" value="shiny"> Shiny · avistado e resultado da captura</label>
@@ -218,7 +235,7 @@
             <label><input type="checkbox" value="sales"> Vendas</label>
             <label><input type="checkbox" value="system"> Logs do sistema · reconexão e desconexão</label>
           </fieldset>
-        </details>
+        </dialog>
       </div>
     </div>
     <div class="log-switch" role="group" aria-label="Tipo de log">
