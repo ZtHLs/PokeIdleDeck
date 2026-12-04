@@ -800,6 +800,8 @@
     };
     const iv = pokemon.iv ?? pokemon.ivTotal ?? (pokemon.ivs && Object.values(pokemon.ivs)
       .reduce((sum, value) => sum + (Number(value) || 0), 0));
+    const aoe = pokemon.tmAoe ?? pokemon.tm_aoe;
+    const zMove = pokemon.tmElemental ?? pokemon.tm_elemental;
     let score = scoreOf(pokemon);
     if (score == null && species) {
       try { score = scoreOf({nota: catalog.notaDePokemon(pokemon, species)}); } catch {}
@@ -811,7 +813,7 @@
       quality: bounded(pokemon.quality ?? pokemon.qualidade, 0.1, 4),
       iv: bounded(iv, 0, 192), score, potential: scoreOf({nota: pokemon.notaPotencial}),
       refinement: bounded(pokemon.refinoTotal ?? pokemon.refino, 0, 100),
-      aoe: Boolean(pokemon.tmAoe ?? pokemon.tm_aoe), zMove: Boolean(pokemon.tmElemental ?? pokemon.tm_elemental),
+      aoe: aoe == null ? undefined : Number(Boolean(aoe)), zMove: zMove == null ? undefined : Number(Boolean(zMove)),
     };
   }
 
@@ -933,14 +935,15 @@
     if (!Array.isArray(packet.linhas)) {
       query.failed.add(currency);
     } else {
-      const cutoff = Date.now() - 30 * pokemonMarketDay;
+      const now = Date.now();
+      const cutoff = now - (query.itemId ? 30 : 90) * pokemonMarketDay;
       const current = query.profile;
       for (const line of packet.linhas) {
         const ficha = line.ficha;
         const {price, quantity, unitPrice} = listingValues(line);
         const time = Number(line.em);
         if ((line.moeda ?? 'gold') !== currency || !price
-          || !Number.isSafeInteger(time) || time < cutoff || time > Date.now()) continue;
+          || !Number.isSafeInteger(time) || time < cutoff || time > now) continue;
         if (query.itemId) {
           if (line.tipo !== 'item' || (line.itemId != null && Number(line.itemId) !== query.itemId)) continue;
           const id = line.id == null ? undefined : [currency, line.id, time].join('/');
@@ -949,7 +952,7 @@
           query.sales.push({currency, price, time, quantity, unitPrice});
           continue;
         }
-        if (line.tipo !== 'pokemon' || !ficha || ficha.leilao || Boolean(ficha.shiny) !== current.shiny) continue;
+        if (line.tipo !== 'pokemon' || !ficha || line.contaBanida || ficha.leilao || Boolean(ficha.shiny) !== current.shiny) continue;
         const sale = pokemonProfile(ficha);
         const sameSpecies = sale.speciesId && current.speciesId ? sale.speciesId === current.speciesId
           : comparableName(sale.name) === comparableName(current.name);
@@ -958,9 +961,10 @@
         query.seen.add(key);
         query.sales.push({ficha, currency, price, time});
       }
-      if (packet.temMais && page < 4
-        && query.sales.filter(sale => sale.currency === currency).length < 45
-        && packet.linhas.some(line => Number(line.em) >= cutoff)) sendPokemonMarketPage(query, currency, page + 1);
+      const withinWindow = packet.linhas.some(line => Number(line.em) >= cutoff);
+      const count = query.sales.filter(sale => sale.currency === currency).length;
+      if (packet.temMais && page < (query.itemId ? 4 : 9) && count < (query.itemId ? 45 : 80)
+        && (withinWindow || (!query.itemId && !packet.linhas.length))) sendPokemonMarketPage(query, currency, page + 1);
     }
     if (!query.pending.size) void finishPokemonMarket(query);
   }

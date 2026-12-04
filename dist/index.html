@@ -85,21 +85,6 @@
       </div>
     </section>
     <section id="market-pokemon" aria-label="Precificar Pokémon" hidden>
-      <div class="market-pokemon-picker">
-        <input type="search" id="pokemon-market-search" aria-label="Buscar Pokémon" placeholder="Nome, apelido ou #ID" disabled>
-        <select id="pokemon-market-location" aria-label="Local do Pokémon" disabled>
-          <option value="all">Equipe e Coleção</option>
-          <option value="Coleção">Só Coleção</option>
-          <option value="Equipe">Só Equipe</option>
-        </select>
-        <select id="pokemon-market-sort" aria-label="Ordenar Pokémon" disabled>
-          <option value="score">Maior nota</option>
-          <option value="level">Maior nível</option>
-          <option value="name">Nome</option>
-        </select>
-        <input type="number" id="pokemon-market-min-score" aria-label="Nota mínima" placeholder="Nota mín." min="0" max="10" step="0.001" disabled>
-        <input type="number" id="pokemon-market-min-level" aria-label="Nível mínimo" placeholder="Nível mín." min="1" step="1" disabled>
-      </div>
       <p id="pokemon-market-status" role="status"></p>
       <div id="pokemon-market-result" hidden>
         <div id="pokemon-market-card" class="pokemon-market-card">
@@ -107,23 +92,69 @@
           <div><strong id="pokemon-market-name"></strong><div id="pokemon-market-meta"></div><div id="pokemon-market-purchase"></div></div>
         </div>
         <div id="pokemon-market-prices"></div>
-        <details id="pokemon-market-comparables" hidden>
-          <summary>Vendas comparáveis</summary>
-          <select id="pokemon-market-currency" aria-label="Moeda das vendas comparáveis">
-            <option value="orb">Gemas</option><option value="gold">Coins</option>
-          </select>
-          <div class="market-table pokemon-market-table">
-            <table aria-label="Vendas usadas para estimar o preço">
-              <thead><tr><th>Data</th><th>Nível</th><th>Potência</th><th>Nota</th><th>Potencial</th><th>Qualidade</th><th>IV</th><th>Preço bruto do anúncio</th><th>Seu Pokémon</th></tr></thead>
-              <tbody id="pokemon-market-rows"></tbody>
-            </table>
-          </div>
-          <p id="pokemon-market-comparison-note"></p>
-        </details>
+        <button type="button" id="pokemon-market-open-comparables" aria-haspopup="dialog" aria-controls="pokemon-market-comparables">Vendas comparáveis</button>
       </div>
-      <p id="pokemon-market-count" role="status"></p>
-      <div id="pokemon-market-list" aria-label="Pokémon disponíveis para precificar" hidden></div>
-      <button type="button" id="pokemon-market-more" hidden>Mostrar mais Pokémon</button>
+      <dialog id="pokemon-market-comparables" aria-labelledby="pokemon-market-comparables-title">
+        <div class="pokemon-market-dialog-heading">
+          <h3 id="pokemon-market-comparables-title">Vendas comparáveis</h3>
+          <button type="button" id="pokemon-market-close-comparables">Fechar</button>
+        </div>
+        <div class="market-modes" role="tablist" aria-label="Conteúdo do mercado">
+          <button type="button" role="tab" id="pokemon-market-sales-tab" aria-controls="pokemon-market-sales-panel" aria-selected="true">Vendas</button>
+          <button type="button" role="tab" id="pokemon-market-roster-tab" aria-controls="pokemon-market-roster-panel" aria-selected="false" tabindex="-1">Equipe e Coleção</button>
+        </div>
+        <section id="pokemon-market-sales-panel" role="tabpanel" aria-labelledby="pokemon-market-sales-tab">
+          <p id="pokemon-market-sales-status" role="status"></p>
+          <div id="pokemon-market-sales-content" hidden>
+            <div class="pokemon-market-sales-filters">
+              <select id="pokemon-market-currency" aria-label="Moeda das vendas comparáveis">
+                <option value="orb">Gemas</option><option value="gold">Coins</option>
+              </select>
+              <select id="pokemon-market-sales-sort" aria-label="Ordenar vendas comparáveis">
+                <option value="recent">Mais recentes</option>
+                <option value="score">Maior nota</option>
+                <option value="price-high">Maior preço</option>
+                <option value="price-low">Menor preço</option>
+              </select>
+              <select id="pokemon-market-sales-period" aria-label="Período das vendas comparáveis">
+                <option value="90">Até 90 dias</option>
+                <option value="30">Últimos 30 dias</option>
+                <option value="7">Últimos 7 dias</option>
+              </select>
+            </div>
+            <div class="market-table pokemon-market-table">
+              <table aria-label="Vendas comparáveis">
+                <thead><tr><th>Data</th><th>Preço bruto</th><th>Nota</th><th>Nível</th><th>Potência</th><th>Potencial</th><th>Qualidade</th><th>IV</th><th>Seu Pokémon</th></tr></thead>
+                <tbody id="pokemon-market-rows"></tbody>
+              </table>
+            </div>
+            <p id="pokemon-market-comparison-note"></p>
+          </div>
+        </section>
+        <section id="pokemon-market-roster-panel" role="tabpanel" aria-labelledby="pokemon-market-roster-tab" hidden></section>
+      </dialog>
+      <div id="pokemon-market-picker-home">
+        <section id="pokemon-market-picker" aria-label="Pokémon da Equipe e Coleção">
+          <div class="market-pokemon-picker">
+            <input type="search" id="pokemon-market-search" aria-label="Buscar Pokémon" placeholder="Nome, apelido ou #ID" disabled>
+            <select id="pokemon-market-location" aria-label="Local do Pokémon" disabled>
+              <option value="all">Equipe e Coleção</option>
+              <option value="Coleção">Só Coleção</option>
+              <option value="Equipe">Só Equipe</option>
+            </select>
+            <select id="pokemon-market-sort" aria-label="Ordenar Pokémon" disabled>
+              <option value="score">Maior nota</option>
+              <option value="level">Maior nível</option>
+              <option value="name">Nome</option>
+            </select>
+            <input type="number" id="pokemon-market-min-score" aria-label="Nota mínima" placeholder="Nota mín." min="0" max="10" step="0.001" disabled>
+            <input type="number" id="pokemon-market-min-level" aria-label="Nível mínimo" placeholder="Nível mín." min="1" step="1" disabled>
+          </div>
+          <p id="pokemon-market-count" role="status"></p>
+          <div id="pokemon-market-list" aria-label="Pokémon disponíveis para precificar" hidden></div>
+          <button type="button" id="pokemon-market-more" hidden>Mostrar mais Pokémon</button>
+        </section>
+      </div>
     </section>
   </main>
   <main id="logs" hidden>
