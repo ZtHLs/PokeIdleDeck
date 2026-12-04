@@ -149,7 +149,8 @@ function syncMarketPanel() {
     marketPanel.activate(current);
   } else if (!marketModule) {
     marketModule = import('./market.js').then(({createMarketPanel}) => {
-      marketPanel = createMarketPanel(get, invoke, events);
+      marketPanel = createMarketPanel(get, invoke, events, index =>
+        current.purchases[index]?.filter(entry => entry.trainer === current.trainers[index]?.name) ?? []);
       syncMarketPanel();
     }).catch(() => {
       marketModule = undefined;
@@ -245,8 +246,33 @@ function duration(ms) {
     .filter(Boolean).join(' ');
 }
 
+function renderGlobalEvent(now = Date.now()) {
+  if (document.hidden || current.in_tray) return;
+  const element = !settings.hidden ? get('global-event-settings')
+    : !logs.hidden && !get('activity-log').hidden ? get('global-event-log') : null;
+  if (!element) return;
+  let latest;
+  current.sessions.forEach((session, index) => {
+    if (current.connections[index].connected_at != null && session.global_event_checked_at != null
+      && (!latest || session.global_event_checked_at > latest.global_event_checked_at)) latest = session;
+  });
+  const active = latest?.global_event;
+  let label = latest ? 'Nenhum evento global ativo.' : 'Conecte uma conta para consultar o evento.';
+  if (active?.ends_at > now) {
+    const {trainer_xp: trainer, pokemon_xp: pokemon, farm} = active;
+    const pct = value => (value > 0 ? '+' : '') + value + '%';
+    const bonuses = trainer && trainer === pokemon ? [pct(trainer) + ' XP'] : [
+      trainer && pct(trainer) + ' XP de treinador', pokemon && pct(pokemon) + ' XP de Pokémon',
+    ];
+    if (farm) bonuses.push(pct(farm) + ' farm');
+    label = ['Evento global ativo', ...bonuses.filter(Boolean), 'Termina em ' + duration(active.ends_at - now)].join(' · ');
+  }
+  if (element.textContent !== label) element.textContent = label;
+}
+
 function updateSessionTimes() {
   const now = Date.now();
+  renderGlobalEvent(now);
   if (!settings.hidden) {
     accounts.querySelectorAll('.session-time').forEach((element, index) => {
       const started = current.connections[index].opened_at;
@@ -275,9 +301,11 @@ function updateSessionTimes() {
 function syncSessionClock() {
   clearInterval(clock);
   if (!current || current.in_tray || document.hidden) return;
-  if (settings.hidden && (logs.hidden || systemLog.hidden)) return;
+  if (settings.hidden && logs.hidden) return;
   updateSessionTimes();
-  if (current.connections.some(connection => connection.opened_at != null)) {
+  const showActivity = !logs.hidden && !get('activity-log').hidden;
+  if ((!settings.hidden || !systemLog.hidden || showActivity)
+    && current.connections.some(connection => connection.opened_at != null)) {
     clock = setInterval(updateSessionTimes, 1000);
   }
 }
@@ -631,6 +659,7 @@ events.listen('deck-trainer', ({payload: [index, trainer]}) => {
 events.listen('deck-session', ({payload: [index, session]}) => {
   if (!current) return;
   current.sessions[index] = session;
+  renderGlobalEvent();
   renderSession(index);
   if (current.selected === index) renderMode();
   if (!logs.hidden) renderExtensionStatus();
@@ -643,11 +672,13 @@ events.listen('deck-log', ({payload}) => {
 events.listen('deck-market-history', ({payload: [history, index, entries]}) => {
   if (!current) return;
   current[history][index] = entries;
+  if (history === 'purchases') marketPanel?.refreshPurchases(index);
   renderMarketHistory(history);
 });
 function applySystemUpdate([index, connection, entry, generation]) {
   if (!current || generation !== current.system_log_generation) return;
   current.connections[index] = connection;
+  renderGlobalEvent();
   if (!current.system_log.some(prior => prior.account === entry.account && prior.kind === entry.kind
       && prior.timestamp === entry.timestamp)) {
     current.system_log = [entry, ...current.system_log].slice(0, 200);

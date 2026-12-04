@@ -49,12 +49,22 @@ pub struct Session {
     pub map: Option<String>,
     pub target: Option<WildTarget>,
     pub balances: Option<Balances>,
+    pub global_event: Option<GlobalEvent>,
+    pub global_event_checked_at: Option<u64>,
     pub hunting: bool,
     pub ultra: bool,
     pub economy: bool,
     pub optimized: bool,
     pub catch_running: bool,
     pub rotom_running: Option<bool>,
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+pub struct GlobalEvent {
+    ends_at: u64,
+    trainer_xp: i32,
+    pokemon_xp: i32,
+    farm: i32,
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -147,6 +157,11 @@ struct Transaction {
     id: Option<String>,
     item: String,
     level: Option<u32>,
+    pokemon_id: Option<u32>,
+    item_id: Option<u32>,
+    instance_id: Option<u32>,
+    quantity: Option<u32>,
+    unit_price: Option<u64>,
     shiny: bool,
     price: u64,
     currency: Currency,
@@ -257,6 +272,7 @@ enum Report {
     Balances { balances: Balances },
     Rotom { running: bool },
     Sale { item: Option<String>, price: Option<u64>, currency: Currency },
+    GlobalEvent { event: Option<GlobalEvent> },
     MarketHistory { history: MarketHistory, trainer: String, rows: Vec<Transaction> },
     Event {
         event: EventKind, trainer: Option<Trainer>, pokemon: Option<String>, level: Option<u32>, visual: Option<String>,
@@ -370,6 +386,18 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             notify(app, "deck-session", (account, session));
             if tray_changed { super::refresh_tray(app); }
         }
+        Report::GlobalEvent { event } => {
+            if deck.trainers[account].is_none() { return; }
+            let now = super::system_log::now();
+            let event = event.filter(|value| value.ends_at > now && value.ends_at <= now + 31_536_000_000);
+            let session = &mut deck.sessions[account];
+            if session.global_event_checked_at.is_some() && session.global_event == event { return; }
+            session.global_event_checked_at = Some(now);
+            session.global_event = event;
+            let session = session.clone();
+            drop(deck);
+            notify(app, "deck-session", (account, session));
+        }
         Report::Balances { balances } => {
             if deck.trainers[account].is_none() { return; }
             let session = &mut deck.sessions[account];
@@ -426,14 +454,24 @@ fn report(app: &AppHandle, account: usize, report: Report) {
                 MarketHistory::Purchases => &mut deck.purchases[account],
             };
             let mut changed = false;
-            for transaction in rows.into_iter().take(MARKET_LIMIT) {
+            for mut transaction in rows.into_iter().take(MARKET_LIMIT) {
                 if transaction.price == 0 || transaction.price > 9_007_199_254_740_991 || transaction.timestamp == 0
                     || transaction.timestamp > now + 300_000 || transaction.item.trim().is_empty()
                     || transaction.item.len() > 384 || transaction.id.as_ref().is_some_and(|id| id.len() > 128) { continue; }
                 let existing = entries.iter().position(|entry| entry.trainer == trainer && match &transaction.id {
                     Some(id) => entry.transaction.id.as_ref() == Some(id) && entry.transaction.timestamp == transaction.timestamp,
-                    None => entry.transaction == transaction,
+                    None => entry.transaction.id.is_none() && entry.transaction.timestamp == transaction.timestamp
+                        && entry.transaction.item == transaction.item && entry.transaction.price == transaction.price
+                        && entry.transaction.currency == transaction.currency,
                 });
+                if let Some(index) = existing {
+                    let previous = &entries[index].transaction;
+                    transaction.pokemon_id = transaction.pokemon_id.or(previous.pokemon_id);
+                    transaction.item_id = transaction.item_id.or(previous.item_id);
+                    transaction.instance_id = transaction.instance_id.or(previous.instance_id);
+                    transaction.quantity = transaction.quantity.or(previous.quantity);
+                    transaction.unit_price = transaction.unit_price.or(previous.unit_price);
+                }
                 let entry = MarketEntry { trainer: trainer.clone(), transaction };
                 if let Some(index) = existing {
                     if entries[index] == entry { continue; }

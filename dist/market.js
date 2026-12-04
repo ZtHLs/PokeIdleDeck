@@ -3,25 +3,31 @@ import {createPokemonPricing} from './pokemon-pricing.js';
 const maxQuoteAgeMs = 60 * 60_000;
 const number = new Intl.NumberFormat('pt-BR');
 const shortNumber = new Intl.NumberFormat('pt-BR', {notation: 'compact', maximumFractionDigits: 2});
+const date = new Intl.DateTimeFormat('pt-BR', {day: '2-digit', month: '2-digit'});
 const percent = new Intl.NumberFormat('pt-BR', {style: 'percent', maximumFractionDigits: 1, signDisplay: 'exceptZero'});
 const clock = new Intl.DateTimeFormat('pt-BR', {dateStyle: 'short', timeStyle: 'short'});
 const searchKey = value => value.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '');
 
-export function assessSale(quote, updated, now = Date.now()) {
+export function assessSale(quote, updated, now = Date.now(), sales) {
   const neutral = {tone: 'neutral', target: null};
-  if (!quote) return {...neutral, label: 'Sem cotação'};
-  const {lowest, average, volume} = quote;
+  if (!quote && !sales?.length) return {...neutral, label: 'Sem cotação'};
   if (!updated || now - updated > maxQuoteAgeMs) return {...neutral, label: 'Cotação antiga'};
-  if (!average || volume < 7) return {...neutral, label: 'Poucas vendas'};
-  const target = Math.max(1, Math.round(lowest ? Math.min(average, Math.max(lowest, average * 0.9)) : average));
-  if (!lowest) return {...neutral, target, label: 'Sem anúncios'};
-  const difference = (lowest - average) / average;
-  if (difference >= 0.1) return {tone: 'sell', target, difference, label: 'Bom para vender'};
-  if (difference <= -0.1) return {tone: 'wait', target, difference, label: 'Aguardar'};
-  return {...neutral, target, difference, label: 'Preço normal'};
+  const {lowest, average, volume} = quote ?? {};
+  const prices = sales?.map(sale => sale.unitPrice).filter(price => Number.isSafeInteger(price) && price > 0)
+    .sort((a, b) => a - b);
+  const sufficient = prices?.length >= 3;
+  const quantile = fraction => prices[Math.round((prices.length - 1) * fraction)];
+  const reference = sufficient ? quantile(0.5) : average;
+  if (!reference || (!sufficient && (volume ?? 0) < 7)) return {...neutral, label: 'Poucas vendas'};
+  const target = lowest ?? reference;
+  if (!lowest) return {...neutral, target, label: 'Sem anúncios ativos'};
+  const difference = (target - reference) / reference;
+  if (difference >= 0.1) return {tone: 'sell', target, difference, label: 'Mercado na alta'};
+  if (difference <= -0.1) return {tone: 'wait', target, difference, label: 'Mercado na baixa'};
+  return {...neutral, target, difference, label: 'Dentro da faixa habitual'};
 }
 
-export function createMarketPanel(get, invoke, events) {
+export function createMarketPanel(get, invoke, events, purchasesForAccount) {
   const account = get('market-account');
   const currency = get('market-currency');
   const itemsMode = get('market-items-mode');
@@ -31,7 +37,10 @@ export function createMarketPanel(get, invoke, events) {
   const status = get('market-status');
   const table = get('market-table');
   const rows = get('market-rows');
-  const pokemon = createPokemonPricing(get, invoke, events);
+  const itemDetails = get('market-item-details');
+  const itemHistory = get('market-item-history');
+  const itemResult = get('market-item-result');
+  const pokemon = createPokemonPricing(get, invoke, events, () => purchasesForAccount(Number(account.value)));
   const pokemonView = get('market-pokemon');
   let active = false;
   let pricing = false;
@@ -41,6 +50,11 @@ export function createMarketPanel(get, invoke, events) {
   let owned;
   let updated;
   let quoteError;
+  let goldFeePct;
+  let itemRequest;
+  let selection;
+  let itemReply;
+  let ranked;
   const listening = events.listen('deck-market-quotes', ({payload: [index, reply]}) => {
     if (!request || request.index !== index || request.requestId !== reply?.requestId) return;
     if (!reply.pending) finishRequest();
@@ -51,8 +65,110 @@ export function createMarketPanel(get, invoke, events) {
     owned = reply.items.filter(item => typeof item?.name === 'string' && Number.isSafeInteger(item.quantity))
       .map(item => ({...item, search: searchKey(item.name + ' ' + (item.note ?? ''))}));
     updated = reply.updated;
+    goldFeePct = reply.goldFeePct;
+    ranked = undefined;
     render();
+    renderItemDetails();
   }).then(() => true, () => false);
+
+  const itemListening = events.listen('deck-pokemon-market', ({payload: [index, reply]}) => {
+    if (!itemRequest || itemRequest.id !== reply?.requestId || itemRequest.index !== index) return;
+    clearTimeout(itemRequest.timeout);
+    itemRequest = undefined;
+    itemReply = reply;
+    renderItemDetails();
+  }).then(() => true, () => false);
+
+  function clearItem() {
+    if (itemRequest) {
+      const {id, index, timeout} = itemRequest;
+      clearTimeout(timeout);
+      invoke('request_pokemon_market', {index, requestId: id, cancel: true}).catch(() => {});
+    }
+    itemRequest = selection = itemReply = undefined;
+    itemDetails.hidden = true;
+    itemHistory.replaceChildren();
+  }
+
+  async function inspectItem(item) {
+    clearItem();
+    selection = item;
+    const task = {id: ++sequence + 1_000_000, index: Number(account.value)};
+    itemRequest = task;
+    renderItemDetails();
+    itemDetails.scrollIntoView({block: 'nearest'});
+    const fail = message => {
+      if (itemRequest !== task) return;
+      clearTimeout(task.timeout);
+      itemRequest = undefined;
+      itemReply = {error: message};
+      renderItemDetails();
+    };
+    task.timeout = setTimeout(() => fail('O histórico demorou para responder.'), 12_000);
+    try {
+      const ready = await itemListening;
+      if (itemRequest !== task) return;
+      if (!ready) throw new Error('Não foi possível receber o histórico. Reabra o Deck.');
+      await invoke('request_pokemon_market', {index: task.index, requestId: task.id, itemId: item.id, cancel: false});
+    } catch (error) {
+      fail(error?.message || String(error));
+    }
+  }
+
+  function renderItemDetails() {
+    if (!selection || pricing) return;
+    const mode = currency.value;
+    const coin = mode === 'gold' ? 'Coins' : 'Gemas';
+    const item = owned?.find(entry => entry.id === selection.id && entry.instanceId === selection.instanceId) ?? selection;
+    get('market-item-title').textContent = item.name + ' · ' + coin;
+    itemDetails.hidden = false;
+    const purchases = purchasesForAccount(Number(account.value));
+    const purchased = purchases.find(entry => item.instanceId != null
+      ? entry.instance_id === item.instanceId && (entry.item_id === item.id || entry.item === item.name)
+      : entry.item_id === item.id || (entry.item_id == null && searchKey(entry.item) === searchKey(item.name)));
+    const paid = value => number.format(value) + ' ' + (purchased.currency === 'coins' ? 'Coins' : 'Gemas');
+    get('market-item-purchase').textContent = purchased
+      ? (item.instanceId == null ? 'Última compra deste item · ' : 'Comprado em ') + date.format(purchased.timestamp)
+        + ' · ' + paid(purchased.price) + (purchased.quantity > 1 ? ' por ' + purchased.quantity + ' unidades' : '')
+        + (purchased.quantity > 1 && purchased.unit_price ? ' · ' + paid(purchased.unit_price) + ' por unidade' : '')
+      : 'Compra sem registro vinculável no histórico sincronizado.';
+    const sales = itemReply?.sales?.filter(sale => sale.currency === mode) ?? [];
+    const assessment = assessSale(item[mode], updated, Date.now(), sales);
+    const maximum = sales.reduce((max, sale) => Math.max(max, sale.unitPrice ?? 0), 0);
+    const highestGross = sales.reduce((max, sale) => Math.max(max, sale.price), 0);
+    const sameCurrency = purchased?.currency === (mode === 'gold' ? 'coins' : 'gems');
+    const cost = sameCurrency ? purchased.unit_price ?? (item.instanceId != null ? purchased.price : undefined) : undefined;
+    const target = assessment.target;
+    const fee = mode === 'gold' ? goldFeePct : 15;
+    const net = target && Number.isFinite(fee) && fee >= 0 && fee <= 100 ? Math.floor(target * (1 - fee / 100)) : null;
+    const diff = cost && target ? (net ?? target) - cost : null;
+    const notes = [];
+    if (target) notes.push(assessment.label + ' · ' + number.format(target) + ' por unidade, antes da taxa');
+    if (maximum) notes.push('Maior anúncio comprado por unidade: ' + number.format(maximum));
+    if (highestGross) notes.push('Maior total bruto na amostra: ' + number.format(highestGross));
+    if (diff != null) {
+      const basis = net == null ? ' antes da taxa' : ' após a taxa estimada';
+      notes.push(diff > 0 ? 'Acima do custo em ' + number.format(diff) + ' por unidade' + basis
+        : diff < 0 ? 'Vale aguardar para revenda · abaixo do custo em ' + number.format(-diff) + ' por unidade' + basis
+        : 'Empata com o custo de compra' + basis);
+    }
+    if (itemReply?.incomplete?.includes(mode)) notes.push('Consulta parcial');
+    itemResult.textContent = itemReply?.error || (notes.join(' · ') || 'Sem cotação para esta moeda.');
+    get('market-item-history-status').textContent = itemRequest ? 'Carregando vendas…'
+      : sales.length ? sales.length + ' vendas no recorte de 30 dias'
+        : 'Sem vendas disponíveis nesta moeda.';
+    get('market-item-history-table').hidden = !sales.length;
+    const fragment = document.createDocumentFragment();
+    for (const sale of sales) {
+      const row = document.createElement('tr');
+      for (const value of [date.format(sale.time), sale.quantity ?? '—', number.format(sale.price),
+        sale.unitPrice == null ? '—' : number.format(sale.unitPrice)]) {
+        row.insertCell().textContent = value;
+      }
+      fragment.append(row);
+    }
+    itemHistory.replaceChildren(fragment);
+  }
 
   function showError(message) {
     if (!owned) status.textContent = message;
@@ -79,7 +195,8 @@ export function createMarketPanel(get, invoke, events) {
 
   function cancel() {
     cancelRequest();
-    owned = undefined;
+    clearItem();
+    owned = ranked = undefined;
     quoteError = undefined;
     table.hidden = true;
     rows.replaceChildren();
@@ -89,15 +206,18 @@ export function createMarketPanel(get, invoke, events) {
     if (!owned || pricing) return;
     const query = searchKey(search.value.trim());
     const mode = currency.value;
-    const now = Date.now();
-    const matches = owned.filter(item => item.search.includes(query)).map(item => {
-      const quote = item[mode];
-      const assessment = assessSale(quote, updated, now);
-      return {item, quote, assessment};
-    });
-    const order = {sell: 0, neutral: 1, wait: 2};
-    matches.sort((a, b) => order[a.assessment.tone] - order[b.assessment.tone]
-      || a.item.name.localeCompare(b.item.name, 'pt-BR'));
+    if (ranked?.mode !== mode || (updated && Date.now() >= ranked.expires)) {
+      const now = Date.now();
+      const order = {sell: 0, neutral: 1, wait: 2};
+      const items = owned.map(item => {
+        const quote = item[mode];
+        return {item, quote, assessment: assessSale(quote, updated, now)};
+      });
+      items.sort((a, b) => order[a.assessment.tone] - order[b.assessment.tone]
+        || a.item.name.localeCompare(b.item.name, 'pt-BR'));
+      ranked = {mode, items, expires: updated && updated + maxQuoteAgeMs > now ? updated + maxQuoteAgeMs : Infinity};
+    }
+    const matches = ranked.items.filter(({item}) => item.search.includes(query));
     const stamp = updated != null ? ' · Atualizado ' + clock.format(updated)
       : request ? ' · Consultando cotações…' : '';
     status.textContent = matches.length ? matches.length + (matches.length === 1 ? ' item' : ' itens') +
@@ -108,16 +228,22 @@ export function createMarketPanel(get, invoke, events) {
     const fragment = document.createDocumentFragment();
     for (const {item, quote, assessment} of matches) {
       const row = document.createElement('tr');
-      const label = document.createElement('span');
+      const label = document.createElement('button');
+      label.type = 'button';
       label.className = 'market-item-label';
+      label.addEventListener('click', () => inspectItem(item));
       const icon = document.createElement('img');
       icon.alt = '';
       icon.loading = 'lazy';
-      const fallback = 'https://pokeidle.io/assets/site/assets/ui/menu-bolsa.png';
-      if (typeof item.icon === 'string' && /^\/(?:assets|img)\//.test(item.icon)) {
-        icon.addEventListener('error', () => { icon.src = fallback; }, {once: true});
-        icon.src = 'https://pokeidle.io' + item.icon;
-      } else icon.src = fallback;
+      const paths = (item.icons ?? []).filter(path => /^\/(?:assets|img)\//.test(path));
+      const sources = paths.map(path => 'https://pokeidle.io' + path);
+      sources.push('https://pokeidle.io/assets/site/assets/ui/menu-bolsa.png', 'pokebola.png');
+      let next = 0;
+      const loadIcon = () => {
+        if (next < sources.length) icon.src = sources[next++];
+      };
+      icon.addEventListener('error', loadIcon);
+      loadIcon();
       label.append(icon, item.name);
       if (item.note) {
         const note = document.createElement('small');
@@ -192,9 +318,14 @@ export function createMarketPanel(get, invoke, events) {
     });
   }
   search.addEventListener('input', render);
-  currency.addEventListener('change', render);
+  currency.addEventListener('change', () => { render(); renderItemDetails(); });
 
   return {
+    refreshPurchases(index) {
+      if (!active || Number(account.value) !== index) return;
+      if (pricing) pokemon.refreshPurchases();
+      else renderItemDetails();
+    },
     activate(deck) {
       const previous = account.value;
       const options = [new Option('Selecionar conta', '')];
@@ -206,6 +337,7 @@ export function createMarketPanel(get, invoke, events) {
       account.replaceChildren(...options);
       account.value = options.some(option => option.value === previous) ? previous : '';
       account.disabled = options.length === 1;
+      if (!previous && options.length === 2) account.value = options[1].value;
       const name = account.value ? deck.trainers[Number(account.value)]?.name : undefined;
       if (!active || previous !== account.value || trainerName !== name) {
         trainerName = name;

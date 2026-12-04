@@ -92,7 +92,13 @@ h2 { margin: 0; font-size: 23px; letter-spacing: -.025em; }
 .market-pokemon-picker input[type="search"] { flex: 1 1 160px; min-width: 0; }
 .market-pokemon-picker input[type="number"] { width: 94px; }
 #pokemon-market-status, #pokemon-market-count, #pokemon-market-meta, #pokemon-market-comparison-note { color: var(--muted); font-size: 12px; margin: 6px 0; }
-#pokemon-market-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr)); gap: 7px; }
+#pokemon-market-list { display: grid; gap: 10px; overflow-x: auto; }
+.pokemon-market-grid { display: grid; grid-auto-flow: column; grid-template-rows: repeat(var(--pokemon-rows, 6), minmax(66px, auto)); grid-auto-columns: minmax(150px, 1fr); gap: 7px; }
+.global-event, #market-item-details { margin: 10px 0; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.global-event :is(h3,p), #market-item-details :is(h3,p) { margin: 4px 0; }
+#pokemon-market-purchase { margin-top: 4px; color: var(--muted); }
+button.market-item-label { border: 0; background: transparent; padding: 0; text-align: left; }
+button.market-item-label:hover { color: var(--green); }
 #pokemon-market-more { margin: 8px 0; }
 .pokemon-market-entry { width: 100%; text-align: left; min-height: 66px; }
 .pokemon-market-entry[aria-pressed="true"] { border-color: var(--green); }

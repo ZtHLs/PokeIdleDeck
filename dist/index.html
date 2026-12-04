@@ -35,6 +35,10 @@
       </div>
       <button type="button" id="measure">Medir consumo</button>
     </div>
+    <section class="global-event" aria-labelledby="global-event-title">
+      <h3 id="global-event-title">Evento global do PokéIdle</h3>
+      <p id="global-event-settings">Conecte uma conta para consultar o evento.</p>
+    </section>
     <p class="usage" id="shared-usage" hidden></p>
     <section id="accounts" aria-label="Configuração das quatro contas"></section>
   </main>
@@ -68,6 +72,18 @@
         <tbody id="market-rows"></tbody>
       </table>
     </div>
+    <section id="market-item-details" aria-labelledby="market-item-title" hidden>
+      <h3 id="market-item-title"></h3>
+      <p id="market-item-purchase"></p>
+      <p id="market-item-result"></p>
+      <p id="market-item-history-status" role="status"></p>
+      <div class="market-table pokemon-market-table" id="market-item-history-table" hidden>
+        <table aria-label="Histórico de anúncios comprados do item">
+          <thead><tr><th>Data</th><th>Qtd.</th><th>Total bruto da compra</th><th>Preço unitário do anúncio</th></tr></thead>
+          <tbody id="market-item-history"></tbody>
+        </table>
+      </div>
+    </section>
     <section id="market-pokemon" aria-label="Precificar Pokémon" hidden>
       <div class="market-pokemon-picker">
         <input type="search" id="pokemon-market-search" aria-label="Buscar Pokémon" placeholder="Nome, apelido ou #ID" disabled>
@@ -88,7 +104,7 @@
       <div id="pokemon-market-result" hidden>
         <div id="pokemon-market-card" class="pokemon-market-card">
           <img id="pokemon-market-image" src="pokebola.png" width="54" height="54" alt="">
-          <div><strong id="pokemon-market-name"></strong><div id="pokemon-market-meta"></div></div>
+          <div><strong id="pokemon-market-name"></strong><div id="pokemon-market-meta"></div><div id="pokemon-market-purchase"></div></div>
         </div>
         <div id="pokemon-market-prices"></div>
         <details id="pokemon-market-comparables" hidden>
@@ -98,7 +114,7 @@
           </select>
           <div class="market-table pokemon-market-table">
             <table aria-label="Vendas usadas para estimar o preço">
-              <thead><tr><th>Data</th><th>Nível</th><th>Potência</th><th>Nota</th><th>Potencial</th><th>Qualidade</th><th>IV</th><th>Preço vendido</th><th>Preço ajustado</th></tr></thead>
+              <thead><tr><th>Data</th><th>Nível</th><th>Potência</th><th>Nota</th><th>Potencial</th><th>Qualidade</th><th>IV</th><th>Preço bruto do anúncio</th><th>Seu Pokémon</th></tr></thead>
               <tbody id="pokemon-market-rows"></tbody>
             </table>
           </div>
@@ -134,6 +150,7 @@
         <button type="button" id="journal-clear" disabled>Limpar logs</button>
       </div>
     </div>
+    <p id="global-event-log"></p>
     <p id="extensions-status" role="status"></p>
     <ol id="journal"></ol>
     </section>
