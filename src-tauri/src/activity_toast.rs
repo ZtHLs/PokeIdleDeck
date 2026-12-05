@@ -1,3 +1,4 @@
+use base64::Engine;
 use std::{cell::RefCell, collections::VecDeque, fs, mem::size_of, path::Path, ptr::null_mut};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Webview};
@@ -8,7 +9,8 @@ use windows_sys::{
         Graphics::Gdi::{
             BeginPaint, CreateFontW, CreateRoundRectRgn, DeleteObject, DrawTextW, EndPaint,
             FillRect, GetMonitorInfoW, GetStockObject, InvalidateRect, MonitorFromWindow,
-            SelectObject, SetBkMode, SetDCBrushColor, SetTextColor, SetWindowRgn,
+            SelectObject, SetBkMode, SetDCBrushColor, SetTextColor, SetWindowRgn, StretchDIBits,
+            BITMAPINFO, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
             ANTIALIASED_QUALITY, DC_BRUSH, DEFAULT_CHARSET, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX,
             DT_SINGLELINE, DT_VCENTER, FW_NORMAL, FW_SEMIBOLD, HDC, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
             PAINTSTRUCT, TRANSPARENT,
@@ -29,9 +31,9 @@ use windows_sys::{
 };
 
 const CLASS: windows_sys::core::PCWSTR = w!("PokeIdleDeckActivityToast");
-const DURATION_MS: u32 = 8_000;
+const DURATION_MS: u32 = 5_000;
 const OPACITY: u8 = 255;
-const MAX_PENDING: usize = super::activity::LIMIT;
+const MAX_PENDING: usize = 8;
 const LOG_CSS: &str = include_str!("../../dist/deck.css");
 const PREFERENCE: &str = "activity-notifications.json";
 
@@ -50,6 +52,7 @@ pub struct Toast {
     pub map: Option<String>,
     pub hunt: Option<String>,
     pub positive: bool,
+    pub visual: Option<String>,
 }
 
 #[derive(Default)]
@@ -59,6 +62,7 @@ struct Overlay {
     timer: usize,
     categories: Vec<Category>,
     active: Option<Toast>,
+    sprite: Option<Sprite>,
     pending: VecDeque<Toast>,
 }
 
@@ -134,6 +138,7 @@ fn hide(overlay: &mut Overlay) {
         }
     }
     overlay.active = None;
+    overlay.sprite = None;
 }
 
 fn show_next(overlay: &mut Overlay) {
@@ -151,6 +156,7 @@ fn show_next(overlay: &mut Overlay) {
     }
     let rows = usize::from(toast.map.is_some()) + usize::from(toast.hunt.is_some());
     if !window.is_null() && position_window(window, overlay.close, 86 + rows as i32 * 17) {
+        overlay.sprite = toast.visual.as_deref().and_then(Sprite::decode);
         overlay.active = Some(toast);
         overlay.timer = overlay.timer.wrapping_add(1).max(1);
         unsafe {
@@ -248,7 +254,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                 if let Ok(overlay) = state.try_borrow() {
                     if let Some(toast) = &overlay.active {
                         if window == overlay.close { draw_close(window, dc); }
-                        else { draw(window, dc, toast); }
+                        else { draw(window, dc, toast, overlay.sprite.as_ref()); }
                     }
                 }
             });
@@ -291,7 +297,51 @@ fn css_color(rule: &str, property: &str, fallback: COLORREF) -> COLORREF {
         .unwrap_or(fallback)
 }
 
-unsafe fn draw(window: HWND, dc: HDC, toast: &Toast) {
+struct Sprite {
+    width: i32,
+    height: i32,
+    rgba: Vec<u8>,
+}
+
+impl Sprite {
+    fn decode(visual: &str) -> Option<Self> {
+        let encoded = visual.strip_prefix("data:image/png;base64,")?;
+        if encoded.len() > 24_576 { return None; }
+        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+        decoder.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
+        let mut reader = decoder.read_info().ok()?;
+        let (width, height) = reader.info().size();
+        if width == 0 || height == 0 || width > 56 || height > 56 { return None; }
+        let mut rgba = vec![0; reader.output_buffer_size()?];
+        let info = reader.next_frame(&mut rgba).ok()?;
+        if info.color_type != png::ColorType::Rgba { return None; }
+        Some(Self { width: width as i32, height: height as i32, rgba })
+    }
+
+    unsafe fn draw(&self, dc: HDC, x: i32, y: i32, size: i32, background: COLORREF) {
+        let mut bitmap: BITMAPINFO = std::mem::zeroed();
+        bitmap.bmiHeader.biSize = size_of::<windows_sys::Win32::Graphics::Gdi::BITMAPINFOHEADER>() as u32;
+        bitmap.bmiHeader.biWidth = self.width;
+        bitmap.bmiHeader.biHeight = -self.height;
+        bitmap.bmiHeader.biPlanes = 1;
+        bitmap.bmiHeader.biBitCount = 32;
+        bitmap.bmiHeader.biCompression = BI_RGB;
+        let mut pixels = self.rgba.clone();
+        for pixel in pixels.chunks_exact_mut(4) {
+            let alpha = u32::from(pixel[3]);
+            pixel.swap(0, 2);
+            for (channel, shift) in pixel[..3].iter_mut().zip([16, 8, 0]) {
+                let bg = (background >> shift) & 255;
+                *channel = ((u32::from(*channel) * alpha + bg * (255 - alpha)) / 255) as u8;
+            }
+        }
+        StretchDIBits(dc, x, y, size, size, 0, 0, self.width, self.height, pixels.as_ptr().cast(),
+            &bitmap, DIB_RGB_COLORS, SRCCOPY);
+    }
+}
+
+unsafe fn draw(window: HWND, dc: HDC, toast: &Toast, sprite: Option<&Sprite>) {
     let mut bounds: RECT = std::mem::zeroed();
     GetClientRect(window, &mut bounds);
     let dpi = GetDpiForWindow(window);
@@ -314,6 +364,7 @@ unsafe fn draw(window: HWND, dc: HDC, toast: &Toast) {
     let stripe = RECT { right: px(4), ..bounds };
     FillRect(dc, &stripe, brush);
 
+    if let Some(sprite) = sprite { sprite.draw(dc, px(12), px(23), px(52), tint); }
     SetBkMode(dc, TRANSPARENT as i32);
     let mut lines = vec![
         (12, 12, FW_SEMIBOLD, accent, toast.identity.as_str()),
@@ -329,7 +380,7 @@ unsafe fn draw(window: HWND, dc: HDC, toast: &Toast) {
         let previous = if font.is_null() { null_mut() } else { SelectObject(dc, font) };
         SetTextColor(dc, color);
         let right = bounds.right - px(if top < 40 { 38 } else { 14 });
-        let mut rect = RECT { left: px(15), top: px(top), right, ..bounds };
+        let mut rect = RECT { left: px(if sprite.is_some() && (32..=55).contains(&top) { 68 } else { 15 }), top: px(top), right, ..bounds };
         let text: Vec<u16> = label.encode_utf16().collect();
         DrawTextW(dc, text.as_ptr(), text.len() as i32, &mut rect,
             DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);

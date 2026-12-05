@@ -92,7 +92,7 @@ export function estimatePokemonPrice(owned, sales, currency, {listings = [], bou
   const sameSpecies = row => row.sameSpecies ?? (owned.speciesId != null && row.speciesId != null
     ? owned.speciesId === row.speciesId : !row.name || findText(owned.name) === findText(row.name));
   const classify = row => ({...row, sameSpecies: sameSpecies(row), logPrice: Math.log(row.price),
-    compatible: Boolean(owned.shiny) === Boolean(row.shiny) && (owned.power === 5) === (row.power === 5)
+    compatible: Boolean(owned.shiny) === Boolean(row.shiny) && (owned.power == null || row.power == null || (owned.power === 5) === (row.power === 5))
       && (!owned.rarity || !row.rarity || owned.rarity === row.rarity)});
   const sold = sales.filter(row => validPrice(row) && has(row.time) && row.time <= now && row.time >= now - 90 * day)
     .map(classify).sort((a, b) => b.time - a.time);
@@ -134,6 +134,29 @@ export function estimatePokemonPrice(owned, sales, currency, {listings = [], bou
     upper: amount(center + spread), confidence, factors};
 }
 
+
+export function pokemonMarketSignal(estimate, {now = Date.now(), partial = false} = {}) {
+  if (!estimate.suggested) return 'Sem referências comparáveis nesta moeda';
+  const rows = [...estimate.sample];
+  const recent = rows.filter(row => !row.active && row.time >= now - 21 * day);
+  const active = rows.filter(row => row.active && row.sameSpecies);
+  if (estimate.indirect) return 'Momento incerto · referência de outras espécies';
+  if (recent.length < 2) return 'Aguardar · poucas vendas comparáveis em 21 dias';
+  if (!active.length) return partial ? 'Vendas recentes · consulta da vitrine incompleta'
+    : 'Vendas recentes · nenhum anúncio comparável encontrado';
+  if (partial || estimate.confidence === 'Baixa') return 'Momento incerto · amostra limitada ou consulta parcial';
+  const sold = quantile(recent.map(row => ({value: row.adjusted, weight: row.weight})), 0.5);
+  const asking = quantile(active.map(row => ({value: row.adjusted, weight: row.weight})), 0.25);
+  if (asking < sold + Math.log(0.9)) return 'Aguardar · concorrência abaixo das vendas recentes';
+  return 'Boa hora para vender · vendas recentes e preços competitivos';
+}
+
+export function listingAssessment(price, estimate) {
+  if (!estimate.suggested || estimate.confidence === 'Baixa') return 'Dados insuficientes para validar o preço';
+  if (price < estimate.lower) return 'Abaixo da faixa estimada';
+  if (price > estimate.upper) return 'Acima da faixa estimada';
+  return 'Dentro da faixa estimada';
+}
 
 function text(parent, tag, value) {
   const element = document.createElement(tag);
@@ -390,7 +413,7 @@ export function createPokemonPricing(get, invoke, events, purchases) {
 
   function renderQuote(reply, scroll = true) {
     currentReply = reply;
-    const {profile, sales, listings, bounds, rules} = reply;
+    const {profile, sales, listings, bounds, rules, ownListing} = reply;
     const source = pokemon.find(entry => entry.id === profile.id);
     const pricingProfile = {...profile, level: profile.level ?? source?.level, score: profile.score ?? source?.score};
     const purchase = purchases().find(entry => entry.pokemon_id === profile.id);
@@ -440,6 +463,11 @@ export function createPokemonPricing(get, invoke, events, purchases) {
         text(box, 'p', 'Preço sugerido para anunciar · Confiança ' + ((incomplete.has(key) || listingsIncomplete)
           && estimate.confidence === 'Alta' ? 'moderada' : estimate.confidence.toLowerCase()));
         text(box, 'p', 'Faixa estimada ' + format(estimate.lower) + '–' + format(estimate.upper));
+        text(box, 'p', pokemonMarketSignal(estimate, {partial: incomplete.has(key) || listingsIncomplete}));
+        if (ownListing?.currency === key && ownListing.price != null) {
+          text(box, 'p', 'Seu anúncio · ' + format(ownListing.price) + ' ' + label + ' · '
+            + listingAssessment(ownListing.price, estimate));
+        }
         const change = Math.round(100 * (estimate.suggested / estimate.base - 1));
         text(box, 'p', 'Referência do mercado ' + format(estimate.base)
           + (change ? ' · Ajuste ' + (change > 0 ? '+' : '') + format(change) + '%' : ' · Próximo à referência'));
@@ -481,7 +509,7 @@ export function createPokemonPricing(get, invoke, events, purchases) {
     salesContent.hidden = true;
     if (index == null) return;
     if (comparables.open) showSalesTab(true, true);
-    setQuoteStatus(pokemonId ? 'Consultando anúncios e vendas em Gemas e Coins…' : 'Carregando a Equipe e a Coleção…');
+    setQuoteStatus(pokemonId ? 'Consultando anúncios e vendas em Gemas e Coins…' : 'Carregando Pokémon da conta e anúncios…');
     const task = {index, id: ++sequence};
     request = task;
     task.timeout = setTimeout(() => {

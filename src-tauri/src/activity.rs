@@ -44,7 +44,7 @@ fn save_resume(app: AppHandle) {
     });
 }
 
-#[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Default, Eq, PartialEq, Serialize)]
 pub struct Session {
     pub hunt: Option<String>,
     pub map: Option<String>,
@@ -60,7 +60,12 @@ pub struct Session {
     pub optimized: bool,
     pub catch_running: bool,
     pub rotom_running: Option<bool>,
-    pub assistant: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "serialize_assistant")]
+    pub assistant: Option<std::sync::Arc<serde_json::Value>>,
+}
+
+fn serialize_assistant<S: serde::Serializer>(assistant: &Option<std::sync::Arc<serde_json::Value>>, serializer: S) -> Result<S::Ok, S::Error> {
+    assistant.as_deref().serialize(serializer)
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -169,6 +174,7 @@ impl Entry {
             map: self.map.as_ref().map(|map| format!("Mapa · {map}")),
             hunt: self.hunt.as_ref().map(|hunt| format!("Hunt · {hunt}")),
             positive: matches!(self.event, EventKind::ShinyCaptured | EventKind::Capture),
+            visual: self.visual.clone(),
         }
     }
 }
@@ -319,6 +325,11 @@ fn short(text: Option<String>) -> Option<String> {
     text.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty() && value.len() <= 128)
 }
 
+fn notify_session(app: &AppHandle, account: usize, mut session: Session) {
+    session.assistant = None;
+    notify(app, "deck-session", (account, session));
+}
+
 fn journal_visual(value: String) -> Option<String> {
     let valid = if let Some(encoded) = value.strip_prefix("data:image/png;base64,") {
         !encoded.is_empty() && encoded.len() <= 24_576
@@ -350,7 +361,7 @@ pub(super) fn mark_disconnected(
         notify(app, "deck-system", update);
     }
     notify(app, "deck-trainer", (account, None::<Trainer>));
-    notify(app, "deck-session", (account, session));
+    notify_session(app, account, session);
     super::refresh_tray(app);
 }
 
@@ -388,7 +399,7 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             let changed = first_login && deck.resume.as_ref() != Some(&resume);
             if changed { deck.resume = Some(resume.clone()); }
             drop(deck);
-            if let Some(session) = cleared_balances { notify(app, "deck-session", (account, session)); }
+            if let Some(session) = cleared_balances { notify_session(app, account, session); }
             notify(app, "deck-trainer", (account, trainer));
             if first_login { super::refresh_tray(app); }
             if changed {
@@ -414,7 +425,7 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             if changed_memory_target && !hidden {
                 if let Some(view) = app.get_webview(&label) { super::extensions::memory_target(&view, low); }
             }
-            notify(app, "deck-session", (account, session));
+            notify_session(app, account, session);
             if tray_changed { super::refresh_tray(app); }
         }
         Report::GlobalEvent { event } => {
@@ -427,7 +438,7 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             session.global_event = event;
             let session = session.clone();
             drop(deck);
-            notify(app, "deck-session", (account, session));
+            notify_session(app, account, session);
         }
         Report::SeasonalDay { day } => {
             if deck.trainers[account].is_none() { return; }
@@ -438,7 +449,7 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             session.seasonal_day = day;
             let session = session.clone();
             drop(deck);
-            notify(app, "deck-session", (account, session));
+            notify_session(app, account, session);
         }
         Report::ActivePokemon { pokemon } => {
             if deck.trainers[account].is_none() { return; }
@@ -454,7 +465,7 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             session.active_pokemon = pokemon;
             let session = session.clone();
             drop(deck);
-            notify(app, "deck-session", (account, session));
+            notify_session(app, account, session);
         }
         Report::Balances { balances } => {
             if deck.trainers[account].is_none() { return; }
@@ -463,7 +474,7 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             session.balances = Some(balances);
             let session = session.clone();
             drop(deck);
-            notify(app, "deck-session", (account, session));
+            notify_session(app, account, session);
         }
         Report::Catch { running } => {
             let session = &mut deck.sessions[account];
@@ -471,7 +482,7 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             session.catch_running = running;
             let session = session.clone();
             drop(deck);
-            notify(app, "deck-session", (account, session));
+            notify_session(app, account, session);
         }
         Report::Rotom { running } => {
             let session = &mut deck.sessions[account];
@@ -479,12 +490,12 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             session.rotom_running = Some(running);
             let session = session.clone();
             drop(deck);
-            notify(app, "deck-session", (account, session));
+            notify_session(app, account, session);
         }
         Report::Assistant { snapshot } => {
             let Some(trainer) = deck.trainers[account].as_ref() else { return; };
             if snapshot["trainer"].as_str() != Some(trainer.name.as_str()) || !snapshot["trainer_id"].is_u64() { return; }
-            deck.sessions[account].assistant = Some(snapshot.clone());
+            deck.sessions[account].assistant = Some(std::sync::Arc::new(snapshot.clone()));
             drop(deck);
             notify(app, "deck-assistant-session", (account, snapshot));
         }
@@ -501,6 +512,7 @@ fn report(app: &AppHandle, account: usize, report: Report) {
                 map: None,
                 hunt: None,
                 positive: true,
+                visual: None,
             };
             drop(deck);
             super::activity_toast::enqueue(app, toast);
@@ -525,6 +537,7 @@ fn report(app: &AppHandle, account: usize, report: Report) {
                 map: None,
                 hunt: None,
                 positive: true,
+                visual: None,
             };
             drop(deck);
             super::activity_toast::enqueue(app, toast);
@@ -542,12 +555,31 @@ fn report(app: &AppHandle, account: usize, report: Report) {
                 if transaction.price == 0 || transaction.price > 9_007_199_254_740_991 || transaction.timestamp == 0
                     || transaction.timestamp > now + 300_000 || transaction.item.trim().is_empty()
                     || transaction.item.len() > 384 || transaction.id.as_ref().is_some_and(|id| id.len() > 128) { continue; }
+                let provisional = transaction.id.as_deref().is_some_and(|id| id.starts_with("offer:"));
+                let matching = |prior: &Transaction| {
+                    prior.timestamp.abs_diff(transaction.timestamp) <= 30_000
+                        && prior.price == transaction.price && prior.currency == transaction.currency
+                        && match (prior.pokemon_id, transaction.pokemon_id) {
+                            (Some(a), Some(b)) => a == b,
+                            _ => prior.item == transaction.item,
+                        }
+                };
+                if provisional && entries.iter().any(|entry| entry.trainer == trainer
+                    && !entry.transaction.id.as_deref().is_some_and(|id| id.starts_with("offer:"))
+                    && matching(&entry.transaction)) { continue; }
+                let resolved = if provisional { None } else {
+                    let mut candidates = entries.iter().enumerate().filter(|(_, entry)| entry.trainer == trainer
+                        && entry.transaction.id.as_deref().is_some_and(|id| id.starts_with("offer:"))
+                        && matching(&entry.transaction));
+                    let first = candidates.next().map(|(index, _)| index);
+                    if candidates.next().is_some() { None } else { first }
+                };
                 let existing = entries.iter().position(|entry| entry.trainer == trainer && match &transaction.id {
-                    Some(id) => entry.transaction.id.as_ref() == Some(id) && entry.transaction.timestamp == transaction.timestamp,
+                    Some(id) => entry.transaction.id.as_ref() == Some(id) && (provisional || entry.transaction.timestamp == transaction.timestamp),
                     None => entry.transaction.id.is_none() && entry.transaction.timestamp == transaction.timestamp
                         && entry.transaction.item == transaction.item && entry.transaction.price == transaction.price
                         && entry.transaction.currency == transaction.currency,
-                });
+                }).or(resolved);
                 if let Some(index) = existing {
                     let previous = &entries[index].transaction;
                     transaction.pokemon_id = transaction.pokemon_id.or(previous.pokemon_id);
@@ -557,7 +589,7 @@ fn report(app: &AppHandle, account: usize, report: Report) {
                     transaction.quantity = transaction.quantity.or(previous.quantity);
                     transaction.unit_price = transaction.unit_price.or(previous.unit_price);
                 }
-                assistant_rows.push(transaction.clone());
+                if !provisional { assistant_rows.push(transaction.clone()); }
                 let entry = MarketEntry { trainer: trainer.clone(), transaction };
                 if let Some(index) = existing {
                     if entries[index] == entry { continue; }
@@ -651,9 +683,9 @@ fn listen_source(app: &AppHandle, view: &Webview, account: usize, cockpit: Optio
             if raw.len() <= 1024 || (raw.len() <= 65_536 && raw.starts_with("{\"kind\":\"market_history\","))
                 || (raw.len() <= 28_672 && raw.starts_with("{\"kind\":\"active_pokemon\","))
                 || (raw.len() <= 28_672 && raw.starts_with("{\"kind\":\"event\","))
-                || (raw.len() <= 65_536 && raw.starts_with("{\"kind\":\"assistant\",")) {
+                || (raw.len() <= 1_048_576 && raw.starts_with("{\"kind\":\"assistant\",")) {
                 if let Ok(update) = serde_json::from_str(raw) {
-                    if matches!(update, Report::Rotom { .. }) == cockpit.is_some() { report(&app, account, update); }
+                    if cockpit.is_none() || matches!(update, Report::Rotom { .. }) { report(&app, account, update); }
                 }
             }
             Ok(())

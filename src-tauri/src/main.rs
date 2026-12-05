@@ -20,7 +20,7 @@ use tauri::{
 
 const GAME: &str = "https://pokeidle.io/app";
 const STANDARD_FLAGS: &str = "--mute-audio --disable-audio-output --disable-background-timer-throttling";
-const ECONOMY_FLAGS: &str = "--mute-audio --disable-audio-output";
+const ROTOM_FLAGS: &str = "--mute-audio --disable-audio-output --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows";
 const BACKGROUND: &str = concat!("const IDLEDECK_ULTRA_CSS = `", include_str!("ultra.css"), "`;\n", include_str!("background.js"));
 const HEADER: f64 = 154.0;
 const COMPACT_HEADER: f64 = 206.0;
@@ -123,18 +123,15 @@ fn detect_economy() -> bool {
     cores <= 4 || (has_memory && (total <= 9 * 1024 * 1024 * 1024 || available < 1536 * 1024 * 1024))
 }
 
-fn browser_args(economy: bool, account: &Account) -> &'static str {
-    if economy && !account.hunt && !account.rotom { ECONOMY_FLAGS } else { STANDARD_FLAGS }
-}
-
-fn profile_location(root: &std::path::Path, index: usize, account: &Account, economy: bool) -> (PathBuf, String, Option<String>) {
+fn profile_location(root: &std::path::Path, index: usize, account: &Account) -> (PathBuf, String, Option<String>) {
     let name = account_view(index);
     let profiles = root.join("profiles");
     if account.shared == Some(true) {
-        let args = format!("{STANDARD_FLAGS} --idledeck-profile={name}");
+        let args = format!("{ROTOM_FLAGS} --idledeck-profile={name}");
         (profiles.join("shared"), args, Some(name))
     } else {
-        (profiles.join(name), browser_args(economy, account).to_owned(), None)
+        let flags = if account.rotom { ROTOM_FLAGS } else { STANDARD_FLAGS };
+        (profiles.join(name), flags.to_owned(), None)
     }
 }
 
@@ -150,6 +147,7 @@ fn layout(app: &AppHandle) -> Result<(), String> {
     if in_tray {
         if let Some(view) = old.as_deref().and_then(|label| app.get_webview(label)) {
             view.hide().map_err(message)?;
+            extensions::memory_target(&view, true);
         }
         state.lock().map_err(message)?.visible = None;
         return Ok(());
@@ -342,6 +340,44 @@ fn refresh_market_history(webview: Webview, app: AppHandle, state: State<Mutex<D
     Ok(requested)
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AssistantMarketAction {
+    action: String,
+    id: Option<u32>,
+    pokemon: Option<bool>,
+    price: Option<u64>,
+    quantity: Option<u32>,
+    currency: Option<String>,
+    days: Option<u8>,
+    reserve: Option<u32>,
+    coin_cap: Option<u64>,
+    gem_cap: Option<u64>,
+    margin: Option<u32>,
+    exchange: Option<u64>,
+}
+
+#[tauri::command]
+async fn assistant_market(webview: Webview, app: AppHandle, state: State<'_, Mutex<Deck>>, index: usize,
+    trainer_id: u64, command: AssistantMarketAction) -> Result<(), String> {
+    require_dashboard(&webview)?;
+    validate_index(index)?;
+    {
+        let deck = state.lock().map_err(message)?;
+        if deck.connections[index].connected_at.is_none()
+            || deck.sessions[index].assistant.as_ref().and_then(|value| value["trainer_id"].as_u64()) != Some(trainer_id) {
+            return Err("A sessão do treinador mudou.".into());
+        }
+    }
+    let view = app.get_webview(&account_view(index)).ok_or("Abra a conta selecionada no Deck.")?;
+    let url = view.url().map_err(message)?;
+    if url.scheme() != "https" || url.host_str() != Some("pokeidle.io") || !matches!(url.path(), "/app" | "/app/") {
+        return Err("Abra o PokéIdle na conta selecionada.".into());
+    }
+    let data = serde_json::to_string(&command).map_err(message)?;
+    view.eval(format!("window.idleDeckAssistantMarket?.({trainer_id}, {data})")).map_err(message)
+}
+
 #[tauri::command]
 fn assistant_transition(webview: Webview, app: AppHandle, state: State<Mutex<Deck>>, index: usize, trainer_id: u64, active: bool) -> Result<(), String> {
     require_dashboard(&webview)?;
@@ -406,9 +442,9 @@ async fn save_account(
     Ok(snapshot(&app, &deck))
 }
 
-fn game_view(app: &AppHandle, index: usize, account: &Account, economy: bool) -> Result<Webview, String> {
+fn game_view(app: &AppHandle, index: usize, account: &Account) -> Result<Webview, String> {
     let root = data_root(app)?;
-    let (profile, args, name) = profile_location(&root, index, account, economy);
+    let (profile, args, name) = profile_location(&root, index, account);
     fs::create_dir_all(&profile).map_err(message)?;
     let packages = extensions::packages(&root, account.hunt, account.rotom)?;
     let window = app.get_window("deck").ok_or("Janela do PokeIdleDECK indisponível.")?;
@@ -426,6 +462,7 @@ fn game_view(app: &AppHandle, index: usize, account: &Account, economy: bool) ->
         game_position(),
         LogicalSize::new(1.0, 1.0),
     ).map_err(message)?;
+    extensions::mute(&game);
     game.hide().map_err(message)?;
     if let Err(error) = extensions::configure(&game, packages, name) {
         let _ = game.close();
@@ -455,14 +492,14 @@ async fn select_account(
     if let Some(index) = index {
         validate_index(index)?;
         if app.get_webview(&account_view(index)).is_none() {
-            let (account, economy) = {
+            let account = {
                 let deck = state.lock().map_err(message)?;
-                (deck.accounts[index].clone(), deck.economy)
+                deck.accounts[index].clone()
             };
             if (0..COUNT).all(|slot| app.get_webview(&account_view(slot)).is_none()) {
                 let _ = extensions::apply_rotom_update(&data_root(&app)?);
             }
-            game_view(&app, index, &account, economy)?;
+            game_view(&app, index, &account)?;
         }
     }
     let result = update_layout(&app, move |app| {
@@ -524,17 +561,17 @@ async fn account_tool(
     webview: Webview, app: AppHandle, state: State<'_, Mutex<Deck>>, tool: String,
 ) -> Result<Snapshot, String> {
     require_dashboard(&webview)?;
-    let (index, account, economy) = {
+    let (index, account) = {
         let deck = state.lock().map_err(message)?;
         let index = deck.selected.ok_or("Abra uma conta primeiro.")?;
-        (index, deck.accounts[index].clone(), deck.economy)
+        (index, deck.accounts[index].clone())
     };
     let game = app.get_webview(&account_view(index)).ok_or("A sessão foi encerrada.")?;
     match tool.as_str() {
         "hunt" if account.hunt => game.eval("document.documentElement.toggleAttribute('data-idledeck-pokecatch');").map_err(message)?,
         "rotom" if account.rotom => {
             if app.get_webview(&cockpit_view(index)).is_none() {
-                let (folder, args, name) = profile_location(&data_root(&app)?, index, &account, economy);
+                let (folder, args, name) = profile_location(&data_root(&app)?, index, &account);
                 extensions::open_rotom(&app, &game, index, &cockpit_view(index), game_position(), folder, args, name)?;
             }
         }
@@ -652,12 +689,13 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 fn open_dashboard(app: &AppHandle) -> Result<(), String> {
     let window = app.get_window("deck").ok_or("Janela do PokeIdleDECK indisponível.")?;
     let size = window.inner_size().map_err(message)?.to_logical::<f64>(window.scale_factor().map_err(message)?);
-    window.add_child(
+    let dashboard = window.add_child(
         WebviewBuilder::new("dashboard", WebviewUrl::App("index.html".into()))
             .background_color(DECK_BACKGROUND)
             .additional_browser_args("--mute-audio --disable-audio-output"),
         LogicalPosition::new(0.0, 0.0), size,
     ).map_err(message)?;
+    extensions::mute(&dashboard);
     window.set_title("PokeIdleDECK").map_err(message)?;
     Ok(())
 }
@@ -667,7 +705,7 @@ fn main() {
         .manage(presence::Presence::default())
         .manage(catalog::Catalog::default())
         .setup(setup)
-        .invoke_handler(tauri::generate_handler![presence::discord_activity, activity_toast::activity_notifications, get_deck, request_market_quotes, request_pokemon_market, refresh_market_history, assistant_transition, clear_journal, clear_system_log, save_account, select_account, close_account, reload_account, account_tool, account_usage])
+        .invoke_handler(tauri::generate_handler![presence::discord_activity, activity_toast::activity_notifications, get_deck, request_market_quotes, request_pokemon_market, refresh_market_history, assistant_market, assistant_transition, clear_journal, clear_system_log, save_account, select_account, close_account, reload_account, account_tool, account_usage])
         .build(tauri::generate_context!());
     match result {
         Ok(app) => app.run(|app, event| {
