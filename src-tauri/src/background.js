@@ -6,6 +6,11 @@
   let firstLoad = false;
   let preferences;
   try {
+    for (const sound of ['shiny', 'captura', 'tm-boss', 'mensagem', 'venda']) {
+      const key = 'cfg-som-' + sound;
+      const disabled = sound === 'venda' ? 'off' : '0';
+      if (localStorage.getItem(key) !== disabled) localStorage.setItem(key, disabled);
+    }
     if (!sessionStorage.getItem('idledeck-performance-initialized')) {
       firstLoad = true;
       localStorage.setItem('cfg-economia', '1');
@@ -13,6 +18,21 @@
       sessionStorage.setItem('idledeck-performance-initialized', '1');
     }
   } catch {}
+
+  void import('/campo.mjs').then(({Campo}) => {
+    const draw = Campo?.prototype.quadro;
+    if (typeof draw !== 'function') return;
+    const lastDraw = new WeakMap();
+    Campo.prototype.quadro = function (now) {
+      if (document.hidden) return;
+      if (preferences?.otimizadoLigado() ?? firstLoad) {
+        const last = lastDraw.get(this);
+        if (last != null && now - last < 1000 / 30 - 1) return;
+        lastDraw.set(this, now);
+      }
+      return draw.call(this, now);
+    };
+  }).catch(() => {});
 
   const regions = [
     [75000, 'Paldea'], [40000, 'Galar'], [25000, 'Alola'], [10000, 'Kalos'],
@@ -47,6 +67,281 @@
   let assistantIcons;
   let marketCombat;
 
+  let trade;
+  let tradeRequest;
+  let tradeTimer;
+  let tradeCycle = 0;
+  let tradeCatalog;
+  let tradeStatus;
+  let tradeProtection;
+  const tradeSeen = new Map();
+
+  function tradeKey() {
+    return 'idledeck.pokemon-trade.' + assistantTrainerId;
+  }
+
+  function saveTrade(next) {
+    try {
+      localStorage.setItem(tradeKey(), JSON.stringify(next));
+      trade = next;
+      scheduleAssistant();
+      return true;
+    } catch {
+      tradeStatus = 'Armazenamento indisponível. Operações pausadas.';
+      if (trade) trade = {...trade, enabled: false};
+      scheduleAssistant();
+      return false;
+    }
+  }
+
+  function scheduleTrade(delay = 0) {
+    clearTimeout(tradeTimer);
+    if (trade?.enabled && gameSocket?.readyState === WebSocket.OPEN) tradeTimer = setTimeout(runTrade, delay);
+  }
+
+  function tradeSend(message) {
+    try {
+      marketListingSend(JSON.stringify(message));
+      return true;
+    } catch { return false; }
+  }
+
+  function tradeReads(message, receive) {
+    const seq = ++marketSequence;
+    const aba = message.t === 'market.listar' ? 'vitrine' : 'historicoGlobal';
+    tradeRequest = {seq, aba, receive, expires: Date.now() + 8000};
+    if (tradeSend({...message, seq})) return;
+    tradeRequest = undefined;
+  }
+
+  function tradeSnapshot() {
+    if (!trade) return;
+    return {enabled: trade.enabled, coins: trade.coins, gems: trade.gems, margin: trade.margin,
+      exchange: trade.exchange, status: tradeStatus, orders: trade.orders.slice(0, 12)};
+  }
+
+  function tradeFicha(line) {
+    if (!line.ficha) return {};
+    const nota = scoreOf(line.ficha) ?? scoreOf(line) ?? pokemonProfile(line.ficha, tradeCatalog).score;
+    return {...line.ficha, nota};
+  }
+
+  function comparableTradePokemon(candidate, other) {
+    const level = positiveInteger(other?.level ?? other?.nivel);
+    const score = scoreOf(other);
+    const targetLevel = positiveInteger(candidate.level ?? candidate.nivel);
+    const targetScore = scoreOf(candidate);
+    return pokemonMarketSpecies(other ?? {}, pokemonProfile(candidate))
+      && Boolean(candidate.shiny) === Boolean(other?.shiny)
+      && Number(candidate.potencia) === Number(other?.potencia)
+      && level && targetLevel && Math.abs(Math.log(level / targetLevel)) <= Math.log(1.2)
+      && score != null && targetScore != null && Math.abs(score - targetScore) <= 0.45
+      && Boolean(candidate.tmAoe ?? candidate.tm_aoe) === Boolean(other.tmAoe ?? other.tm_aoe)
+      && Boolean(candidate.tmElemental ?? candidate.tm_elemental) === Boolean(other.tmElemental ?? other.tm_elemental)
+      && Math.abs(Number(candidate.refinoTotal ?? candidate.refino ?? 0) - Number(other.refinoTotal ?? other.refino ?? 0)) <= 1;
+  }
+
+  function tradeNet(price, currency) {
+    const gross = BigInt(price);
+    if (currency === 'gold') return gross - (gross * BigInt(Math.ceil(goldFeePct * 100)) + 9999n) / 10000n;
+    const first = gross < 500n ? gross : 500n;
+    const second = gross - first < 4500n ? gross - first : 4500n;
+    return gross - (first * 1300n + second * 1000n + (gross - first - second) * 750n + 9999n) / 10000n;
+  }
+
+  function sameTradeOrder(order, patch) {
+    return saveTrade({...trade, orders: trade.orders.map(entry => entry.id === order.id ? {...entry, ...patch} : entry)});
+  }
+
+  function tradeMarketOffer(line, currency) {
+    return line?.tipo === 'pokemon' && positiveInteger(line.id) && positiveInteger(line.preco)
+      && positiveInteger(line.ficha?.id ?? line.pokemonId) && line.moeda === currency && clean(line.vendedor)
+      && clean(line.vendedor) !== trainer.name && (!line.estado || line.estado === 'aberto')
+      && !line.ficha?.leilao && !line.leilao && !line.contaBanida
+      && (!line.expiraEm || line.expiraEm > Date.now() - serverOffset);
+  }
+
+  function checkTradeOffer(offer, currency) {
+    if (!trade.enabled || !trainer) return;
+    tradeReads({t: 'market.historicoGlobal', pagina: 0, tipo: 'pokemon', moeda: currency,
+      busca: offer.ficha.nome, soShiny: offer.ficha.shiny ? 1 : 0, soP5: offer.ficha.potencia === 5 ? 1 : 0}, packet => {
+      const sold = new Map();
+      for (const line of packet.linhas ?? []) {
+        const price = positiveInteger(line.bruto);
+        const time = marketTimestamp(line.em);
+        if (line.id == null || line.moeda !== currency || line.tipo !== 'pokemon' || !price || !time
+          || Date.now() - time > 30 * pokemonMarketDay || line.ficha?.leilao || line.contaBanida
+          || !comparableTradePokemon(offer.ficha, tradeFicha(line))) continue;
+        sold.set(line.id, price);
+      }
+      if (sold.size < 3) {
+        tradeStatus = (clean(offer.ficha.nome) ?? 'Oferta') + ' · menos de três vendas comparáveis nesta moeda.';
+        scheduleAssistant();
+        return;
+      }
+      const prices = [...sold.values()].sort((a,b) => a - b);
+      const fair = prices[Math.floor((prices.length - 1) * 0.25)];
+      tradeReads({t: 'market.listar', pagina: 0, tipo: 'pokemon', moeda: currency, ordem: 'menor_preco',
+        especieId: offer.ficha.speciesId, soShiny: Boolean(offer.ficha.shiny), soP5: offer.ficha.potencia === 5}, live => {
+        const listings = (live.linhas ?? []).filter(line => tradeMarketOffer(line, currency));
+        const current = listings.find(line => line.id === offer.id && line.preco === offer.preco);
+        if (!current || !trade.enabled || !trainer || !Number.isFinite(goldFeePct)) return;
+        const competing = listings.filter(line => line.id !== current.id && comparableTradePokemon(offer.ficha, tradeFicha(line)));
+        const ask = Math.min(fair, ...competing.map(line => Number(line.preco) - 1));
+        const cost = positiveInteger(current.preco);
+        const dailyFee = pokemonMarketRules?.dailyFee;
+        const minimum = currency === 'gold' ? pokemonMarketRules?.goldMinimum : pokemonMarketRules?.orbMinimum;
+        const exchange = currency === 'orb' ? trade.exchange : 1;
+        const balance = currency === 'gold' ? wallet?.coins : wallet?.gems;
+        if (!positiveInteger(ask) || !minimum || ask < minimum || !dailyFee || !exchange
+          || !Number.isSafeInteger(wallet?.coins) || !Number.isSafeInteger(balance)
+          || cost > (currency === 'gold' ? trade.coins : trade.gems) || cost > balance
+          || wallet.coins < dailyFee + (currency === 'gold' ? cost : 0)) return;
+        const net = tradeNet(ask, currency) * BigInt(exchange) - BigInt(dailyFee);
+        if (net * 100n < BigInt(cost) * BigInt(exchange) * BigInt(100 + trade.margin)) {
+          tradeStatus = clean(current.ficha.nome) + ' · oferta abaixo do retorno líquido exigido.';
+          scheduleAssistant();
+          return;
+        }
+        const order = {id: positiveInteger(current.id), pokemonId: positiveInteger(current.ficha.id ?? current.pokemonId),
+          name: clean(current.ficha.nome), cost, currency, ask, dailyFee, fee: goldFeePct, timestamp: Date.now(), phase: 'buying'};
+        if (ownedPokemon.has(order.pokemonId) || trade.orders.some(entry => entry.id === order.id)) return;
+        if (!saveTrade({...trade, orders: [order, ...trade.orders].slice(0, 80)})) return;
+        rememberPurchase({t: 'market.comprar', id: order.id, qtd: 1, preco: cost, moeda: currency});
+        if (!tradeSend({t: 'market.comprar', id: order.id, qtd: 1, preco: cost, moeda: currency, sorteioUi: 1})) {
+          sameTradeOrder(order, {phase: 'failed'});
+        }
+        requestMarketHistory('purchases');
+        scheduleTrade(12_000);
+      });
+    });
+  }
+
+  function runTrade() {
+    tradeRequest = undefined;
+    if (!trainer || !trade?.enabled || gameSocket?.readyState !== WebSocket.OPEN) return;
+    scheduleTrade(24_000);
+    const order = trade.orders.find(entry => ['buying', 'owned', 'listing', 'listed'].includes(entry.phase));
+    if (order?.phase === 'listed') {
+      if (order.expires && Date.now() - serverOffset > order.expires) {
+        refreshAssistantListings();
+        if (ownedPokemon.has(order.pokemonId) && !assistantListedPokemon.has(order.pokemonId)) {
+          sameTradeOrder(order, {phase: 'expired'});
+        } else requestMarketHistory('sales');
+      }
+      return;
+    }
+    if (order?.phase === 'buying' || order?.phase === 'listing') {
+      if (order.phase === 'listing') refreshAssistantListings();
+      else requestMarketHistory('purchases');
+      if (Date.now() - (order.sentAt ?? order.timestamp) > 90_000) {
+        tradeStatus = 'Confirmação pendente. Confira o histórico e os anúncios da conta.';
+        scheduleAssistant();
+      }
+      return;
+    }
+    if (order?.phase === 'owned') {
+      if (tradeProtection?.anuncio) return stopTradeForSecurity(order);
+      const pokemon = ownedPokemon.get(order.pokemonId);
+      if (!pokemon || pokemonLocation(pokemon) || pokemon.starter || pokemon.heldItemId || pokemon.skinId || pokemon.skin
+        || houses?.lista?.some(house => house.postos?.some(value => Number(value) === order.pokemonId))) return;
+      if (assistantListedPokemon.has(order.pokemonId)) return reconcileTradeListings();
+      if (!assistantListings || !(wallet?.coins >= order.dailyFee) || pokemonMarketRules?.dailyFee !== order.dailyFee
+        || (order.currency === 'gold' && goldFeePct !== order.fee)) return;
+      if (!sameTradeOrder(order, {phase: 'listing', sentAt: Date.now()})) return;
+      if (!tradeSend({t: 'market.criar', tipo: 'pokemon', pokemonId: order.pokemonId,
+        casaId: null, bicicletaId: null, qtd: 1, preco: order.ask, moeda: order.currency, dias: 1})) {
+        sameTradeOrder(order, {phase: 'owned'});
+      }
+      return;
+    }
+    if (tradeProtection?.compra) return stopTradeForSecurity();
+    if (marketListingRequest) {
+      scheduleTrade(4000);
+      return;
+    }
+    const currencies = [trade.coins && 'gold', trade.gems && 'orb'].filter(Boolean);
+    if (!currencies.length) return;
+    if (!tradeCatalog) void getScoreCatalog()?.then(catalog => { tradeCatalog = catalog; });
+    const cycle = tradeCycle++;
+    const currency = currencies[cycle % currencies.length];
+    const cap = currency === 'gold' ? trade.coins : trade.gems;
+    tradeStatus = 'Buscando ' + (currency === 'gold' ? 'em Coins' : 'em Gemas') + ' na vitrine.';
+    scheduleAssistant();
+    tradeReads({t: 'market.listar', tipo: 'pokemon', pagina: 0, moeda: currency,
+      ordem: Math.floor(cycle / currencies.length) % 2 ? 'menor_preco' : 'recentes'}, packet => {
+      if (!Array.isArray(packet.linhas)) return;
+      const offer = packet.linhas.filter(line => tradeMarketOffer(line, currency) && line.preco <= cap)
+        .map(line => ({...line, ficha: tradeFicha(line)})).find(line => line.ficha.speciesId && clean(line.ficha.nome) && scoreOf(line.ficha) != null && positiveInteger(line.ficha.potencia)
+        && (currency === 'orb' || (!line.ficha.shiny && !tradeCatalog?.pokemonSoEmGemas?.(line.ficha)))
+        && !line.ficha.desmoralizado
+        && (tradeSeen.get(line.id) ?? 0) < Date.now() - 600_000);
+      if (!offer) return;
+      tradeSeen.set(offer.id, Date.now());
+      if (tradeSeen.size > 100) tradeSeen.delete(tradeSeen.keys().next().value);
+      checkTradeOffer(offer, currency);
+    });
+  }
+
+  function reconcileTradeListings() {
+    if (!trade) return;
+    const order = trade.orders.find(entry => entry.phase === 'listing' || entry.phase === 'owned');
+    const listing = order && assistantListings?.items.find(line => line.pokemonId === order.pokemonId
+      && line.price === order.ask && line.currency === order.currency);
+    if (listing && sameTradeOrder(order, {phase: 'listed', listingId: listing.id, expires: listing.expires})) {
+      tradeStatus = undefined;
+      scheduleTrade(24_000);
+    }
+  }
+
+  function confirmTradePurchase(id, pokemonId) {
+    const order = trade?.orders.find(entry => entry.phase === 'buying' && (id === entry.id || pokemonId === entry.pokemonId));
+    if (order && sameTradeOrder(order, {phase: 'owned'})) {
+      tradeStatus = undefined;
+      scheduleTrade(1500);
+    }
+  }
+
+  function confirmTradeSale(id, pokemonId, net) {
+    const order = trade?.orders.find(entry => entry.phase === 'listed'
+      && ((id && id === entry.listingId) || pokemonId === entry.pokemonId));
+    if (order && sameTradeOrder(order, {phase: 'sold', net: positiveInteger(net)})) {
+      tradeStatus = undefined;
+      scheduleTrade(24_000);
+    }
+  }
+
+  function stopTradeForSecurity(order) {
+    tradeStatus = 'A confirmação de segurança do PokéIdle exige uma ação pessoal no jogo.';
+    saveTrade({...trade, enabled: false, orders: order
+      ? trade.orders.map(entry => entry.id === order.id ? {...entry, phase: 'owned'} : entry) : trade.orders});
+    scheduleTrade();
+  }
+
+  function tradeCommand(command) {
+    if (!trade) return;
+    if (command.action === 'tradeStop') {
+      tradeRequest = undefined;
+      if (saveTrade({...trade, enabled: false})) tradeStatus = undefined;
+      scheduleTrade();
+      return;
+    }
+    if (command.action === 'tradeResolve') {
+      const order = trade.orders.find(entry => ['buying', 'listing', 'owned', 'listed'].includes(entry.phase));
+      if (trade.enabled || !order) return;
+      sameTradeOrder(order, {phase: 'closed'});
+      tradeStatus = undefined;
+      return;
+    }
+    const {coinCap: coins, gemCap: gems, margin, exchange} = command;
+    if (!Number.isSafeInteger(coins) || coins < 0 || !Number.isSafeInteger(gems) || gems < 0 || (!coins && !gems)
+      || !Number.isSafeInteger(margin) || margin < 30 || margin > 10000 || (gems && !positiveInteger(exchange))) return;
+    if (saveTrade({...trade, coins, gems, margin, exchange, enabled: true})) {
+      tradeStatus = undefined;
+      scheduleTrade();
+    }
+  }
+
   function updateRotom(event) {
     if (event.source !== window || event.data?.source !== 'ROTOM_POPUP') return;
     const data = event.data;
@@ -59,9 +354,67 @@
     } else if (rotomState && data.type === 'UPDATE_SNIPER_CONFIG') {
       rotomState.config = {...rotomState.config, ...data.config};
     } else return;
+    report('rotom', {running: rotomState.enabled});
+    if (data.type === 'INIT_SNIPER') {
+      syncRotomAccount(true);
+      publishRotomVip();
+      publishRotomCatalog();
+      refreshAssistantListings();
+    }
     scheduleAssistant();
   }
   window.addEventListener('message', updateRotom);
+
+  let rotomVip;
+  let rotomWalletAt = 0;
+
+  function syncRotomAccount(force = false) {
+    if (!rotomState || !trainer) return;
+    const ultra = document.documentElement.classList.contains('modo-ultra');
+    if (wallet && (force || Date.now() - rotomWalletAt > 2500)) {
+      rotomWalletAt = Date.now();
+      window.postMessage({source: 'ROTOM_SNIPER', type: 'BALANCE_UPDATE',
+        gold: wallet.coins, orbs: wallet.gems, diamonds: wallet.diamonds}, location.origin);
+    }
+    if (wallet && ultra) {
+      for (const [id, value] of [['tr-gold', wallet.coins], ['tr-gemas', wallet.gems], ['tr-diamantes', wallet.diamonds]]) {
+        const node = document.getElementById(id);
+        if (node && value != null && Number(node.textContent.replace(/[^\d]/g, '')) !== value) {
+          node.textContent = formatUltra.format(value);
+        }
+      }
+    }
+  }
+
+  function publishRotomCatalog() {
+    if (!rotomState || !itemCatalogById.size) return;
+    const items = [...itemCatalogById.values()].map(item => ({
+      id: item.id, nome: item.nome ?? item.name, icone: item.icone ?? item.icon,
+      categoria: item.categoria ?? item.category, tipo: item.tipo ?? null, npc: Number(item.npc) || 0,
+    }));
+    window.postMessage({source: 'ROTOM_SNIPER', type: 'RMT_CATALOG', items}, location.origin);
+  }
+
+  function updateRotomVip(state, full = false) {
+    if (!full && !Object.hasOwn(state ?? {}, 'loja')) return;
+    rotomVip = state?.loja;
+    if (rotomState) publishRotomVip();
+  }
+
+  function publishRotomVip() {
+    if (!rotomVip) return;
+    const isVip = rotomVip.vip === true || Number(rotomVip.vipAte) > Date.now() - serverOffset;
+    const root = document.documentElement;
+    const existing = document.getElementById('idledeck-rotom-vip');
+    if (isVip && !existing) {
+      const marker = document.createElement('span');
+      marker.id = 'idledeck-rotom-vip';
+      marker.className = 'selo-vip';
+      marker.hidden = true;
+      root.append(marker);
+    } else if (!isVip) existing?.remove();
+    window.postMessage({source: 'ROTOM_SNIPER', type: 'VIP_STATUS_UPDATE', isVip}, location.origin);
+  }
 
   function scheduleAssistant() {
     if (assistantScheduled || !trainer || !assistantTrainerId) return;
@@ -101,7 +454,10 @@
             gems: {lowest: positiveInteger(summary.minOrb), time: assistantQuoteTime}} : undefined,
         });
       }
-      for (const [id, item] of itemCatalogById) {
+      const itemIds = new Set([...Object.keys(inventory ?? {}).map(Number), ...[...targets.values()].map(target => target.id)]);
+      for (const id of itemIds) {
+        const item = itemCatalogById.get(id);
+        if (!item) continue;
         const key = 'item:' + id;
         const stock = verifiedQuantity(inventory?.[id] ?? 0);
         if (!targets.has(key) && !stock) continue;
@@ -122,7 +478,7 @@
         const location = pokemonLocation(entry) ?? 'Reserva';
         const key = 'owned:' + id;
         const speciesId = positiveInteger(entry.speciesId);
-        const listed = assistantListings?.items.some(listing => listing.pokemonId === id);
+        const listed = assistantListedPokemon.has(id);
         const inHouse = houses?.lista?.some(house => house.postos?.some(value => Number(value) === id));
         const blocked = listed ? 'Já anunciado'
           : location !== 'Reserva' ? location + ' protegida'
@@ -143,7 +499,7 @@
       const snapshot = {trainer: trainer.name, trainer_id: assistantTrainerId, initialized: Boolean(rotomState),
         enabled: rotomState?.enabled === true, targets: [...targets.values()], listings: assistantListings,
         daily_fee: pokemonMarketRules?.dailyFee, gold_fee_pct: goldFeePct,
-        minimums: {coins: pokemonMarketRules?.goldMinimum, gems: pokemonMarketRules?.orbMinimum}};
+        trade: tradeSnapshot(), minimums: {coins: pokemonMarketRules?.goldMinimum, gems: pokemonMarketRules?.orbMinimum}};
       const signature = JSON.stringify([snapshot, pokemon]);
       if (signature === assistantSignature) return;
       assistantSignature = signature;
@@ -206,6 +562,7 @@
   Object.defineProperty(window, 'idleDeckAssistantMarket', {
     value(trainerId, command) {
       if (!trainer || assistantTrainerId !== trainerId || gameSocket?.readyState !== WebSocket.OPEN) return;
+      if (['tradeStart', 'tradeStop', 'tradeResolve'].includes(command.action)) return tradeCommand(command);
       if (command.action === 'refresh') return refreshAssistantListings();
       if (!positiveInteger(command.id)) return;
       if (command.action === 'edit' || command.action === 'prepare') {
@@ -290,9 +647,9 @@
   let activePokemonRequest;
   let marketQuoteQuery;
   let pokemonMarketQuery;
+  const outgoingPurchases = new Map();
   let marketListingSend;
   let marketListingRequest;
-  let nativeMarketListingUntil = 0;
   let pokemonMarketReady = false;
   let collectionIds = new Set();
   let itemIcons = new Map();
@@ -529,11 +886,15 @@
     if (next.coins === undefined || (wallet && Object.keys(next).every(key => next[key] === wallet[key]))) return;
     wallet = next;
     report('balances', {balances: wallet});
+    syncRotomAccount(initial);
   }
 
   const formatUltra = new Intl.NumberFormat('pt-BR');
   const formatUltraScore = new Intl.NumberFormat('pt-BR', {maximumFractionDigits: 3});
   const verifiedQuantity = value => Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+
+  let lastUltraPaint = 0;
+  let ultraPaintTimer;
 
   function updateUltraStats(state, initial = false) {
     if (!state) return;
@@ -550,9 +911,19 @@
   }
 
   function scheduleUltra() {
-    if (ultraFrame != null || document.hidden || !document.documentElement?.classList.contains('modo-ultra')) return;
+    if (ultraFrame != null || ultraPaintTimer != null || document.hidden || !document.documentElement?.classList.contains('modo-ultra')) return;
+    const delay = 450 - (performance.now() - lastUltraPaint);
+    if (delay > 0) {
+      ultraPaintTimer = setTimeout(() => {
+        ultraPaintTimer = undefined;
+        scheduleUltra();
+      }, delay);
+      return;
+    }
     ultraFrame = requestAnimationFrame(() => {
       ultraFrame = undefined;
+      if (document.hidden || !document.documentElement.classList.contains('modo-ultra')) return;
+      lastUltraPaint = performance.now();
       renderUltra();
     });
   }
@@ -779,7 +1150,8 @@
     if (sightings.size >= 128) sightings.delete(sightings.keys().next().value);
     sightings.set(key, name);
     logPokemon('shiny_seen', {pokemon: name, level: number(mob.nv), timestamp: Date.now()},
-      {nome: name, speciesId: mob.speciesId, lookShiny: mob.lookShiny ?? mob.looktype, shiny: true}, place());
+      {nome: name, speciesId: mob.speciesId ?? mob.pokeId ?? mob.sid,
+        lookShiny: mob.lt ?? mob.lookShiny ?? mob.looktype ?? mob.look, shiny: true}, place());
   }
 
   function updateFieldMob(slot, changes, combat = false) {
@@ -802,7 +1174,8 @@
     if (slot == null || sightings.get(String(slot)) !== mob.n) return;
     sightings.delete(String(slot));
     logPokemon('shiny_missed', {pokemon: mob.n, level: number(mob.nv), timestamp: Date.now()},
-      {nome: mob.n, speciesId: mob.speciesId, lookShiny: mob.lookShiny ?? mob.looktype, shiny: true}, place());
+      {nome: mob.n, speciesId: mob.speciesId ?? mob.pokeId ?? mob.sid,
+        lookShiny: mob.lt ?? mob.lookShiny ?? mob.looktype ?? mob.look, shiny: true}, place());
   }
 
   function battleMob(item, pokemon) {
@@ -820,6 +1193,12 @@
     if (pokemon?.speciesId != null) changes.speciesId = pokemon.speciesId;
     if (pokemon?.looktype != null) changes.looktype = pokemon.looktype;
     if (pokemon?.lookShiny != null) changes.lookShiny = pokemon.lookShiny;
+    changes.speciesId ??= item.speciesId ?? item.pokeId;
+    changes.looktype ??= item.looktype ?? item.look;
+    changes.lookShiny ??= item.lookShiny;
+    for (const field of ['speciesId', 'looktype', 'lookShiny']) {
+      if (changes[field] == null) delete changes[field];
+    }
     const mob = updateFieldMob(slot, changes, true);
     if (terminal) {
       fieldMobs.delete(null);
@@ -943,6 +1322,13 @@
     if (Number.isSafeInteger(parsed) && parsed > 0) return parsed;
   }
 
+  function marketTimestamp(raw) {
+    if (raw == null || raw === '') return;
+    const value = Number(raw);
+    const time = Number.isFinite(value) ? (value < 1_000_000_000_000 ? value * 1000 : value) : Date.parse(raw);
+    if (Number.isSafeInteger(time) && time >= 1_000_000_000_000 && time <= Date.now() + 300_000) return time;
+  }
+
   function listingValues(line) {
     const price = positiveInteger(line.bruto);
     const quantity = line.tipo === 'pokemon' ? 1 : positiveInteger(line.qtd ?? line.quantidade ?? line.ficha?.qtd);
@@ -951,11 +1337,39 @@
     return {price, quantity, unitPrice};
   }
 
+  function rememberPurchase(order) {
+    const id = positiveInteger(order.id);
+    const unit = positiveInteger(order.preco);
+    const quantity = positiveInteger(order.qtd) ?? 1;
+    if (!id || order.t !== 'market.comprar' || !unit || !['gold', 'orb'].includes(order.moeda)) return;
+    if (outgoingPurchases.size >= 80) outgoingPurchases.delete(outgoingPurchases.keys().next().value);
+    outgoingPurchases.set(id, {price: unit * quantity, unit, quantity, currency: order.moeda, time: Date.now()});
+  }
+
+  function recordConfirmedPurchase(event) {
+    const id = positiveInteger(event.id);
+    const remembered = outgoingPurchases.get(id);
+    const order = remembered && Date.now() - remembered.time <= 120_000 ? remembered : undefined;
+    const quantity = positiveInteger(event.qtd) ?? order?.quantity ?? 1;
+    const price = positiveInteger(event.total ?? event.bruto) ?? order?.price;
+    const currency = event.moeda ?? order?.currency;
+    const item = clean(event.descricao) ?? clean(itemCatalogById.get(Number(event.itemId))?.nome);
+    if (!id || !positiveInteger(price) || !item || !['gold','orb'].includes(currency)) return;
+    outgoingPurchases.delete(id);
+    const pokemonId = positiveInteger(event.pokemonId ?? event.ficha?.id)
+      ?? trade?.orders.find(entry => entry.id === id)?.pokemonId;
+    report('market_history', {history: 'purchases', trainer: trainer.name, rows: [{
+      id: 'offer:' + id, item, price, currency: currency === 'orb' ? 'gems' : 'coins', timestamp: Date.now(),
+      pokemon_id: pokemonId, item_id: positiveInteger(event.itemId), quantity, unit_price: order?.unit,
+      shiny: Boolean(event.ficha?.shiny ?? event.shiny),
+    }]});
+  }
+
   function receiveMarketHistory(packet) {
     const history = packet.aba === 'historico' ? 'sales' : packet.aba === 'historicoCompras' ? 'purchases' : undefined;
     if (!history || !Array.isArray(packet.linhas) || !trainer) return;
     const sync = marketSync.get(history);
-    const requested = sync && packet.seq === sync.seq && packet.pagina === sync.page;
+    const requested = sync && (packet.seq === sync.seq || packet.seq == null) && (packet.pagina ?? 0) === sync.page;
     if (packet.seq >= 1_000_000_000 && !requested) return;
     const rows = packet.linhas.slice(0, 120).flatMap(line => {
       const description = clean(line.descricao);
@@ -965,13 +1379,22 @@
       const level = pokemon ? number(line.ficha?.level ?? line.ficha?.nivel ?? levelText?.[1]) : undefined;
       const {price, quantity, unitPrice} = listingValues(line);
       const currency = line.moeda === 'orb' ? 'gems' : line.moeda === 'gold' || line.moeda == null ? 'coins' : undefined;
-      const timestamp = Number(line.em);
+      const timestamp = marketTimestamp(line.em);
       if (!item || !currency || !Number.isSafeInteger(price) || price < 1 || !Number.isSafeInteger(timestamp) || timestamp < 1) return [];
       const id = line.id == null ? undefined : clean(String(line.id));
       const pokemonId = pokemon ? positiveInteger(line.pokemonId ?? line.ficha?.id) : undefined;
       const speciesId = pokemon ? positiveInteger(line.ficha?.speciesId) : undefined;
       const itemId = line.tipo === 'item' ? positiveInteger(line.itemId ?? line.ficha?.itemId) : undefined;
       const instanceId = !pokemon ? positiveInteger(line.casaId ?? line.bicicletaId) : undefined;
+      if (pokemonId && trade) {
+        if (history === 'purchases' && trade.orders.some(order => order.phase === 'buying'
+          && order.pokemonId === pokemonId && timestamp >= order.timestamp - 5000
+          && order.cost === price && order.currency === line.moeda)) confirmTradePurchase(undefined, pokemonId);
+        if (history === 'sales' && trade.orders.some(order => order.phase === 'listed'
+          && order.pokemonId === pokemonId && timestamp >= order.timestamp && order.currency === line.moeda)) {
+          confirmTradeSale(undefined, pokemonId);
+        }
+      }
       return [{id, item, level, shiny: Boolean(pokemon && line.ficha?.shiny), price, currency, timestamp,
         pokemon_id: pokemonId, species_id: speciesId, item_id: itemId, instance_id: instanceId, quantity, unit_price: unitPrice}];
     });
@@ -979,7 +1402,7 @@
     if (!requested) return;
     const received = sync.received + packet.linhas.length;
     if (packet.linhas.length && received < 120 && sync.page < 7
-      && received < Number(packet.total)) {
+      && (packet.temMais === true || received < Number(packet.total))) {
       requestMarketHistory(history, sync.page + 1, received, sync.queued);
     } else {
       marketSync.delete(history);
@@ -1119,11 +1542,12 @@
     const speciesId = Number(pokemon.speciesId);
     const species = catalog?.scoring.get(speciesId);
     const base = pokemon.looktype ?? species?.looktype;
+    const dex = species?.dex ?? species?.dexNumber;
     const look = number(pokemon.shiny
-      ? shinyLooksOutland?.[speciesId] ?? shinyLooks?.[speciesId] ?? pokemon.lookShiny ?? base : base);
+      ? pokemon.lookShiny ?? shinyLooksOutland?.[speciesId] ?? shinyLooks?.[dex] ?? shinyLooks?.[speciesId] ?? base : base);
     if (!look) return;
     if (!pokemonPortraits.has(look)) {
-      if (pokemonPortraits.size >= 256) pokemonPortraits.delete(pokemonPortraits.keys().next().value);
+      if (pokemonPortraits.size >= 96) pokemonPortraits.delete(pokemonPortraits.keys().next().value);
       pokemonPortraits.set(look, renderPokemonPortrait(look).then(portrait => {
         if (!portrait) pokemonPortraits.delete(look);
         return portrait;
@@ -1191,15 +1615,17 @@
   async function logPokemon(event, data, pokemon, where) {
     const name = trainer?.name;
     const socket = gameSocket;
-    let visual = await marketBudget(pokemonPortrait(pokemon), 800);
-    if (!visual) {
-      const catalog = await marketBudget(getScoreCatalog(), 800);
-      if (catalog && pokemon.speciesId == null) {
-        const species = [...catalog.scoring.values()].find(entry => comparableName(entry.name) === comparableName(pokemon.nome));
+    let work = pokemonPortrait(pokemon);
+    if (!work || event === 'shiny_seen' && !pokemon.lookShiny && !pokemon.speciesId) {
+      const catalog = await marketBudget(getScoreCatalog(), 2800);
+      if (catalog && !pokemon.speciesId) {
+        const key = comparableName(pokemon.nome).replace(/^shiny\s+/, '');
+        const species = [...catalog.scoring.values()].find(entry => comparableName(entry.name ?? entry.nome) === key);
         if (species) pokemon = {...pokemon, speciesId: species.pokeId};
       }
-      visual = await marketBudget(pokemonPortrait(pokemon, catalog), 800);
+      work = pokemonPortrait(pokemon, catalog) ?? work;
     }
+    const visual = await marketBudget(work, 4500);
     if (name === trainer?.name && socket === gameSocket) log(event, {...data, visual}, where);
   }
 
@@ -1208,8 +1634,8 @@
 
   function pokemonMarketBounds({level, score}) {
     return {
-      nivelMin: level > 200 ? Math.max(1, level - 3000) : undefined,
-      nivelMax: level > 200 ? level - 200 : undefined,
+      nivelMin: level ? Math.max(1, Math.floor(level * 0.8)) : undefined,
+      nivelMax: level ? Math.max(1, Math.ceil(level * 1.2)) : undefined,
       notaMin: score == null ? undefined : Math.max(0, Math.round((score - 1.2) * 1000) / 1000),
       notaMax: score == null ? undefined : Math.min(10, Math.round((score + 1.2) * 1000) / 1000),
     };
@@ -1234,6 +1660,10 @@
   }
 
   function finishMarketListings(query, incomplete = false) {
+    if (marketListingRequest?.query === query) {
+      clearTimeout(marketListingRequest.timeout);
+      marketListingRequest = undefined;
+    }
     query.listingsIncomplete ||= incomplete;
     query.listingPending = false;
     completePokemonMarket(query);
@@ -1242,23 +1672,28 @@
   function sendMarketListings(query) {
     if (pokemonMarketQuery !== query || !query.listingPending) return;
     if (!query.listingPages.length) return finishMarketListings(query);
-    const now = Date.now();
-    if (nativeMarketListingUntil > now || marketListingRequest?.expires > now) {
-      setTimeout(() => sendMarketListings(query), 200);
+    if (tradeRequest?.aba === 'vitrine' && tradeRequest.expires > Date.now()) {
+      setTimeout(() => sendMarketListings(query), 300);
       return;
     }
     const {page, scope, filters} = query.listingPages.shift();
     const exact = scope === 'species';
     const seq = ++marketSequence;
-    marketListingRequest = {query, seq, page, scope, filters, expires: now + 12_000};
+    marketListingRequest = {query, seq, page, scope, filters, timeout: setTimeout(() => {
+      if (marketListingRequest?.seq !== seq) return;
+      marketListingRequest = undefined;
+      query.listingsIncomplete = true;
+      sendMarketListings(query);
+    }, 3000)};
     try {
       marketListingSend(JSON.stringify({
         t: 'market.listar', seq, pagina: page, tipo: 'pokemon', moeda: '', ordem: 'recentes',
         busca: exact && !query.profile.speciesId ? query.pokemon.nome : '',
         especieId: exact ? query.profile.speciesId ?? 0 : 0,
-        soShiny: exact && query.profile.shiny, ...filters,
+        soShiny: query.profile.shiny, soP5: query.profile.power === 5, ...filters,
       }));
     } catch {
+      clearTimeout(marketListingRequest?.timeout);
       marketListingRequest = undefined;
       finishMarketListings(query, true);
     }
@@ -1266,12 +1701,13 @@
 
   function receiveMarketListings(packet, event) {
     const request = marketListingRequest;
-    const tagged = request && packet.seq === request.seq;
-    if (!tagged && (packet.seq != null || !request || request.conflicted || (packet.pagina ?? 0) !== request.page)) {
-      nativeMarketListingUntil = 0;
-      return;
-    }
-    event.stopImmediatePropagation();
+    if (!request) return;
+    const tagged = packet.seq === request.seq;
+    if (!tagged && (packet.seq != null || (packet.pagina ?? 0) !== request.page)) return;
+    if (!tagged && request.scope === 'species' && packet.linhas?.length
+      && !packet.linhas.some(line => line.ficha && pokemonMarketSpecies(line.ficha, request.query.profile))) return;
+    if (tagged) event.stopImmediatePropagation();
+    clearTimeout(request.timeout);
     marketListingRequest = undefined;
     const {query, page, scope, filters} = request;
     if (pokemonMarketQuery !== query || !query.listingPending) return;
@@ -1289,15 +1725,15 @@
         || line.vendedor === trainer.name || number(ficha.id) === query.profile.id) continue;
       const sameSpecies = pokemonMarketSpecies(ficha, query.profile);
       if (scope === 'species' && !sameSpecies) continue;
+      if (Boolean(ficha.shiny) !== query.profile.shiny) continue;
       const key = currency + '/' + String(line.id ?? [ficha.id, price].join('/'));
       if (query.listingsSeen.has(key)) continue;
       query.listingsSeen.add(key);
-      query.listings.push({ficha: {...ficha, nota: scoreOf(line) ?? ficha.nota},
+      query.listings.push({ficha: {...ficha, nota: scoreOf(ficha) ?? scoreOf(line)},
         currency, price, sameSpecies, listedAt: marketListingDate(line, now)});
     }
     const more = packet.temMais === true || (page + 1) * (packet.porPagina || 24) < packet.total;
-    if (more && page < 3) query.listingPages.push({scope, filters, page: page + 1});
-    else if (more) query.listingsIncomplete = true;
+    if (more && tagged && page < 1) query.listingPages.push({scope, filters, page: page + 1});
     sendMarketListings(query);
   }
 
@@ -1308,7 +1744,7 @@
       gameSocket.send(JSON.stringify({
         t: 'market.historicoGlobal', seq, pagina: page, moeda: currency,
         ...(query.itemId ? {tipo: 'item', itemId: query.itemId} : {
-          tipo: 'pokemon', busca: query.pokemon.nome, ...(query.pokemon.shiny ? {soShiny: 1} : {}),
+          tipo: 'pokemon', busca: query.pokemon.nome, ...(query.pokemon.shiny ? {soShiny: 1} : {}), ...(Number(query.pokemon.potencia) === 5 ? {soP5: 1} : {}),
         }),
       }));
     } catch {
@@ -1366,7 +1802,7 @@
   function receivePokemonMarket(packet) {
     const query = pokemonMarketQuery;
     const request = query?.pending?.get(packet.seq);
-    if (!request || request.page !== packet.pagina) return;
+    if (!request || request.page !== (packet.pagina ?? 0)) return;
     const {currency, page} = request;
     query.pending.delete(packet.seq);
     if (!Array.isArray(packet.linhas)) {
@@ -1378,7 +1814,7 @@
       for (const line of packet.linhas) {
         const ficha = line.ficha;
         const {price, quantity, unitPrice} = listingValues(line);
-        const time = Number(line.em);
+        const time = marketTimestamp(line.em);
         if ((line.moeda ?? 'gold') !== currency || !price
           || !Number.isSafeInteger(time) || time < cutoff || time > now) continue;
         if (query.itemId) {
@@ -1397,7 +1833,7 @@
         query.sales.push({ficha: {...ficha, nota: scoreOf(line) ?? ficha.nota},
           currency, price, time, sameSpecies: true});
       }
-      const withinWindow = packet.linhas.some(line => Number(line.em) >= cutoff);
+      const withinWindow = packet.linhas.some(line => marketTimestamp(line.em) >= cutoff);
       const count = query.sales.filter(sale => sale.currency === currency).length;
       if (packet.temMais && page < (query.itemId ? 4 : 9) && count < (query.itemId ? 45 : 80)
         && (withinWindow || (!query.itemId && !packet.linhas.length))) sendPokemonMarketPage(query, currency, page + 1);
@@ -1456,6 +1892,10 @@
       if (cancel) {
         if (pokemonMarketQuery?.requestId === requestId) {
           clearTimeout(pokemonMarketQuery.timeout);
+          if (marketListingRequest?.query === pokemonMarketQuery) {
+            clearTimeout(marketListingRequest.timeout);
+            marketListingRequest = undefined;
+          }
           pokemonMarketQuery = undefined;
         }
         return true;
@@ -1599,16 +2039,16 @@
     if (!/^(batalha|campo(?:\.init)?|estado|welcome|market)$/.test(kind)) return;
     if (kind === 'batalha') {
       markCombat();
-      if (!/"(?:hunt|levelup|capturado|spawn|bola|morte|fugiu|market(?:Vendido|Comprado(?:Lote)?|Criado|Cancelado|Editado|Estendido|Expirou|Devolvido)|evento|diaSazonal)"/.test(text)) return;
+      if (!/"(?:hunt|levelup|capturado|spawn|bola|morte|fugiu|market(?:Vendido|Comprado(?:Lote)?|Criado|Cancelado|Editado|Estendido|Expirou|Devolvido)|mktSorteio|tfaPedir|evento|diaSazonal)"/.test(text)) return;
     }
-    if (kind === 'market' && !/"aba"\s*:\s*"(?:historico(?:Compras)?|meus)"/.test(text)
+    if (kind === 'market' && !tradeRequest && !/"aba"\s*:\s*"(?:historico(?:Compras)?|meus|criado)"/.test(text)
       && (!(marketQuoteQuery || (pokemonMarketQuery?.itemId || Date.now() - assistantQuoteTime >= 60_000))
         || !/"aba"\s*:\s*"itens"/.test(text))
-      && (!(marketListingRequest || nativeMarketListingUntil) || !/"aba"\s*:\s*"vitrine"/.test(text))
+      && (!marketListingRequest || !/"aba"\s*:\s*"vitrine"/.test(text))
       && (!pokemonMarketQuery || !/"aba"\s*:\s*"historicoGlobal"/.test(text))) return;
     const needsEncounterDetails = encounter?.slot != null && (!encounter.pokemon || encounter.level == null);
     if (kind === 'campo' && !/"(?:mobs|fora|centro)"\s*:/.test(text)) return;
-    if (kind === 'estado' && !/"(?:cheio|huntSlug|noCentro|casa|bicicleta|boss|safari|mistico|activeId|pkMud|pkFora|pokemons|gold|orbs|diamonds|nick|xp|xpProximo|balls|items|automation|economia|evento|diaSazonal)"\s*:/.test(text)
+    if (kind === 'estado' && !/"(?:cheio|huntSlug|noCentro|casa|bicicleta|boss|safari|mistico|activeId|pkMud|pkFora|pokemons|gold|orbs|diamonds|nick|xp|xpProximo|balls|items|automation|economia|tfa|loja|evento|diaSazonal)"\s*:/.test(text)
       && (!pendingScores.size || !text.includes('"pokemons"'))) return;
     let packet;
     try { packet = JSON.parse(text); } catch { return; }
@@ -1617,13 +2057,14 @@
       const state = packet.estado;
       updateMarketInventory(state, true);
       marketCatalog = packet.mercado?.catalogo;
-      goldFeePct = packet.mercado?.taxaGoldPct;
-      pokemonMarketRules = {goldMinimum: positiveInteger(packet.mercado?.precoMinGold),
-        orbMinimum: positiveInteger(packet.mercado?.precoMinOrb), dailyFee: positiveInteger(packet.mercado?.taxaDiaria)};
+      goldFeePct = packet.mercado?.taxaGoldPct ?? 15;
+      pokemonMarketRules = {goldMinimum: positiveInteger(packet.mercado?.precoMinGold) ?? 2,
+        orbMinimum: positiveInteger(packet.mercado?.precoMinOrb) ?? 2, dailyFee: positiveInteger(packet.mercado?.taxaDiaria) ?? 100_000};
       updateMarketFee(state);
       itemCatalogById = new Map((Array.isArray(marketCatalog) ? marketCatalog : [])
         .filter(item => Number.isInteger(item?.id) && item.id > 0).map(item => [item.id, item]));
       itemIcons = new Map((packet.itensNossos ?? []).map(item => [item.id, item.icon]));
+      publishRotomCatalog();
       shinyLooks = packet.shinyLooks;
       shinyLooksOutland = packet.shinyLooksOutland;
       ownedPokemon.clear();
@@ -1634,6 +2075,15 @@
       pokemonMarketQuery = undefined;
       marketQuoteQuery = undefined;
       assistantTrainerId = positiveInteger(state?.id);
+      tradeRequest = tradeStatus = undefined;
+      tradeProtection = state?.tfa?.pedir;
+      tradeSeen.clear();
+      trade = undefined;
+      if (assistantTrainerId) {
+        try { trade = JSON.parse(localStorage.getItem(tradeKey()) ?? 'null'); } catch {}
+        if (!Array.isArray(trade?.orders)) trade = {enabled: false, coins: 0, gems: 0, margin: 30, orders: []};
+        scheduleTrade(6000);
+      }
       assistantSignature = undefined;
       assistantMarketQuote = undefined;
       assistantListings = undefined;
@@ -1657,6 +2107,7 @@
         for (const history of marketRequests.keys()) requestMarketHistory(history);
       }, 0);
       publishBalances(state, true);
+      updateRotomVip(state, true);
       updateUltraStats(state, true);
       activeId = undefined;
       team.clear();
@@ -1687,6 +2138,14 @@
       report('catch', {running: document.documentElement.hasAttribute('data-idledeck-catching')});
       if (ultraRequested) setTimeout(activateUltra, 0);
     } else if (kind === 'market') {
+      if (tradeRequest?.aba === packet.aba && tradeRequest.expires > Date.now() &&
+        (packet.seq === tradeRequest.seq || (packet.aba === 'vitrine' && packet.seq == null))) {
+        const {receive: reply} = tradeRequest;
+        tradeRequest = undefined;
+        if (packet.seq != null) event.stopImmediatePropagation();
+        if (trade?.enabled) reply(packet);
+        if (packet.seq != null) return;
+      }
       if (packet.aba === 'itens') {
         if (packet.resumo && typeof packet.resumo === 'object') {
           assistantMarketQuote = packet.resumo;
@@ -1711,13 +2170,16 @@
               remaining: positiveInteger(line.qtd) ?? 1, price: positiveInteger(line.preco),
               currency: line.moeda, expires: positiveInteger(line.expiraEm), icon: assistantItemIcon(itemId)}];
           })};
+        reconcileTradeListings();
         scheduleAssistant();
       }
+      else if (packet.aba === 'criado') refreshAssistantListings();
       else if (packet.aba === 'vitrine') receiveMarketListings(packet, event);
       else if (packet.aba === 'historicoGlobal') receivePokemonMarket(packet);
       else receiveMarketHistory(packet);
     } else if (kind === 'estado') {
       updateMarketInventory(packet.estado);
+      if (Object.hasOwn(packet.estado ?? {}, 'tfa')) tradeProtection = packet.estado.tfa?.pedir;
       assistantTrainerId = positiveInteger(packet.estado?.id) ?? assistantTrainerId;
       identify(packet.estado?.nick ?? trainer?.name, packet.estado?.level ?? trainer?.level);
 
@@ -1725,6 +2187,7 @@
       publishGlobalEvent(packet.estado);
       publishSeasonalDay(packet.estado, Boolean(packet.estado?.cheio));
       publishBalances(packet.estado);
+      updateRotomVip(packet.estado);
       updateUltraStats(packet.estado);
       updateTeam(packet.estado);
       updateOwnedPokemon(packet.estado);
@@ -1755,13 +2218,23 @@
       }
     } else {
       for (const item of packet.ev ?? []) {
+        if (item.k === 'tfaPedir' && trade?.enabled && ['compra', 'anuncio'].includes(item.acao)
+          && trade.orders.some(entry => ['buying', 'listing'].includes(entry.phase))) {
+          tradeProtection = {...tradeProtection, [item.acao]: true};
+          const order = trade.orders.find(entry => entry.phase === 'listing');
+          stopTradeForSecurity(item.acao === 'anuncio' ? order : undefined);
+        }
         if (item.k === 'evento') {
           publishGlobalEvent(item, true);
         } else if (item.k === 'diaSazonal' && item.fim != null) {
           publishSeasonalDay({diaSazonal: item});
         } else if (['marketCriado', 'marketCancelado', 'marketEditado', 'marketEstendido', 'marketExpirou', 'marketDevolvido'].includes(item.k)) {
           refreshAssistantListings();
+        } else if (item.k === 'mktSorteio' && item.fase === 'fim' && item.perdeu === true) {
+          const order = trade?.orders.find(entry => entry.phase === 'buying' && entry.id === positiveInteger(item.id));
+          if (order && sameTradeOrder(order, {phase: 'failed'})) scheduleTrade(24_000);
         } else if (item.k === 'marketVendido') {
+          confirmTradeSale(positiveInteger(item.id), positiveInteger(item.pokemonId), item.valor);
           if (trainer) {
             const price = Number(item.valor);
             report('sale', {
@@ -1773,7 +2246,9 @@
           requestMarketHistory('sales');
           refreshAssistantListings();
         } else if (item.k === 'marketComprado' || item.k === 'marketCompradoLote') {
+          if (item.k === 'marketComprado') confirmTradePurchase(positiveInteger(item.id), positiveInteger(item.pokemonId));
           if (trainer && (item.k === 'marketComprado' || positiveInteger(item.qtd))) {
+            recordConfirmedPurchase(item);
             report('purchase', {item: clean(item.descricao) ?? clean(itemCatalogById.get(Number(item.itemId))?.nome),
               quantity: positiveInteger(item.qtd)});
           }
@@ -1814,16 +2289,13 @@
         gameSocket = socket;
         const send = socket.send.bind(socket);
         marketListingSend = send;
+        clearTimeout(marketListingRequest?.timeout);
         marketListingRequest = undefined;
-        nativeMarketListingUntil = 0;
+        outgoingPurchases.clear();
+        window.__activeGameWs = socket;
         socket.send = data => {
-          if (socket === gameSocket && typeof data === 'string' && /^\s*\{\s*"t"\s*:\s*"market\.listar"/.test(data)) {
-            nativeMarketListingUntil = Date.now() + 12_000;
-            const request = marketListingRequest;
-            if (request) {
-              request.conflicted = true;
-              if (pokemonMarketQuery === request.query && request.query.listingPending) finishMarketListings(request.query, true);
-            }
+          if (socket === gameSocket && typeof data === 'string' && /^\s*\{\s*"t"\s*:\s*"market\.comprar"/.test(data)) {
+            try { rememberPurchase(JSON.parse(data)); } catch {}
           }
           return send(data);
         };
@@ -1840,7 +2312,8 @@
         socket.addEventListener('message', event => { if (gameSocket === socket) receive(event); });
         socket.addEventListener('close', () => {
           if (gameSocket !== socket) return;
-          activePokemonRequest = undefined;
+          activePokemonRequest = tradeRequest = undefined;
+          clearTimeout(tradeTimer);
           itemCatalogById.clear();
           const requestId = marketQuoteQuery?.requestId;
           inventory = inventoryLocks = houses = bicycles = marketCatalog = marketQuoteQuery = undefined;
@@ -1855,6 +2328,8 @@
           if (!trainer) return;
           marketSync.clear();
           trainer = encounter = undefined;
+          rotomVip = undefined;
+          document.getElementById('idledeck-rotom-vip')?.remove();
           wallet = matchupCatalog = matchupRequest = matchupSignature = activeId = undefined;
           team.clear();
           document.documentElement?.setAttribute(trainerAttribute, '');
@@ -1890,6 +2365,7 @@
     }
     const updateScene = () => {
       root.classList.toggle('idledeck-background', document.hidden);
+      if (!document.hidden) syncRotomAccount(true);
       scheduleUltra();
     };
     document.addEventListener('visibilitychange', updateScene);
@@ -1905,7 +2381,13 @@
         report('catch', {running: root.hasAttribute('data-idledeck-catching')});
       }
       if (records.some(record => record.attributeName === 'class')) {
-        if (!root.classList.contains('modo-ultra')) ultraView = undefined;
+        if (!root.classList.contains('modo-ultra') && ultraView) {
+          ultraView = undefined;
+          if (ultraFrame != null) cancelAnimationFrame(ultraFrame);
+          ultraFrame = undefined;
+          clearTimeout(ultraPaintTimer);
+          ultraPaintTimer = undefined;
+        }
         scheduleUltra();
         publishContext();
       }

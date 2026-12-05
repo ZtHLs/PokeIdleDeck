@@ -367,7 +367,7 @@ function updateSessionTimes() {
       const {connected_at, offline_since, offline_ms, trainer} = current.connections[index];
       const offline = offline_since == null ? 0 : Math.max(0, now - offline_since);
       row.dataset.offline = offline_since != null;
-      const assistant = assistantPanel?.isActive(index);
+      const assistant = assistantPanel?.isActive(index) ?? current.sessions[index].assistant?.trade?.enabled;
       const label = 'Conta ' + (index + 1) + (trainer ? ' · ' + trainer : '') + ' · '
         + (offline_since != null ? 'Desconectada há ' + duration(offline)
           : connected_at != null ? 'Conectada' : 'Aguardando login')
@@ -447,8 +447,23 @@ function renderAccountFilter(select, hasEntries) {
   select.disabled = select.options.length === 1;
 }
 
+let logFrame;
+
+function scheduleLogRender() {
+  if (logFrame != null || logs.hidden || current.in_tray || document.hidden) return;
+  logFrame = requestAnimationFrame(() => {
+    logFrame = undefined;
+    if (logs.hidden || current.in_tray || document.hidden) return;
+    if (!activityLog.hidden) {
+      renderExtensionStatus();
+      renderJournal();
+    } else if (!systemLog.hidden) renderSystemLog();
+    else for (const history of ['sales', 'purchases']) renderMarketHistory(history);
+  });
+}
+
 function renderJournal() {
-  if (document.hidden || activityLog.hidden) return;
+  if (document.hidden || current.in_tray || logs.hidden || activityLog.hidden) return;
   journalClear.disabled = !current.journal.length;
   renderAccountFilter(journalFilter, index => current.journal.some(item => item.account === index));
   const selected = journalFilter.value;
@@ -491,6 +506,7 @@ function renderJournal() {
         const image = document.createElement('img');
         image.alt = '';
         image.loading = 'lazy';
+        image.decoding = 'async';
         image.addEventListener('error', () => image.remove(), {once: true});
         image.src = source;
         encounter.append(image);
@@ -509,7 +525,7 @@ function renderJournal() {
 }
 
 function renderMarketHistory(history) {
-  if (document.hidden || logs.hidden || get(`${history}-log`).hidden) return;
+  if (document.hidden || current.in_tray || logs.hidden || get(`${history}-log`).hidden) return;
   const filter = get(`${history}-filter`);
   renderAccountFilter(filter, index => current[history][index].length > 0);
   const selected = filter.value;
@@ -733,6 +749,7 @@ events.listen('deck-trainer', ({payload: [index, trainer]}) => {
   current.trainers[index] = trainer;
   assistantPanel?.updateAccount(index, current.sessions[index].assistant, current);
   if (!market.hidden) syncMarketPanel();
+  if (current.in_tray || document.hidden) return;
   renderTrainer(index);
   renderSession(index);
   if (!logs.hidden) {
@@ -744,7 +761,8 @@ events.listen('deck-trainer', ({payload: [index, trainer]}) => {
 });
 events.listen('deck-session', ({payload: [index, session]}) => {
   if (!current) return;
-  current.sessions[index] = session;
+  current.sessions[index] = {...session, assistant: current.sessions[index].assistant};
+  if (current.in_tray || document.hidden) return;
   renderGlobalEvent();
   renderSeasonalDay();
   renderSession(index);
@@ -754,14 +772,14 @@ events.listen('deck-session', ({payload: [index, session]}) => {
 events.listen('deck-log', ({payload}) => {
   if (!current) return;
   current.journal = [payload, ...current.journal].slice(0, 120);
-  if (!logs.hidden) renderJournal();
+  if (!logs.hidden) scheduleLogRender();
 });
 events.listen('deck-assistant-session', ({payload: [index, snapshot]}) => {
   if (!current || current.trainers[index]?.name !== snapshot?.trainer) return;
   const first = !current.sessions[index].assistant;
   current.sessions[index].assistant = snapshot;
   assistantPanel?.updateAccount(index, snapshot, current);
-  if (!logs.hidden && !systemLog.hidden) renderSystemLog();
+  if (!logs.hidden && !systemLog.hidden) scheduleLogRender();
   if (first) syncAssistantHistory(index);
 });
 events.listen('deck-assistant-history', ({payload: [index, history, trainer, rows]}) => {
@@ -771,7 +789,7 @@ events.listen('deck-market-history', ({payload: [history, index, entries]}) => {
   if (!current) return;
   current[history][index] = entries;
   if (history === 'purchases') marketPanel?.refreshPurchases(index);
-  renderMarketHistory(history);
+  scheduleLogRender();
 });
 function applySystemUpdate([index, connection, entry, generation]) {
   if (!current || generation !== current.system_log_generation) return;
@@ -794,6 +812,14 @@ events.listen('deck-system', ({payload}) => {
 events.listen('deck-tray', ({payload}) => {
   if (!current) return;
   current.in_tray = payload;
+  if (!payload) {
+    for (let index = 0; index < current.sessions.length; index++) {
+      renderTrainer(index);
+      renderSession(index);
+    }
+    renderMode();
+    scheduleLogRender();
+  }
   syncMarketPanel();
   syncSessionClock();
 });

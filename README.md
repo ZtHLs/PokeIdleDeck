@@ -52,7 +52,7 @@ Os cartões mostram o treinador, o mapa, a hunt e o Pokémon selvagem com o nív
 
 Em **Logs → Sistema**, cada conta conectada mostra se o Assistente está ativo ou pausado. **Limpar logs** apaga o histórico de conexões de todas as contas após confirmar. Em **Configurações**, o botão **F5** fica ao lado de **Encerrar sessão** e recarrega a página da conta aberta em segundo plano.
 
-Eventos de atividade, quedas de conexão, reconexões e vendas ao vivo aparecem por oito segundos no canto inferior direito do monitor ativo, inclusive quando o Deck está na bandeja. Os avisos mostram o treinador e os detalhes do evento, usam a cor da conta e têm 100% de opacidade. Nas vendas, **Valor recebido** indica o valor líquido que entrou na conta após a taxa do Mercado. Clique no **×** para dispensar o aviso. No modal **Logs → Notificações**, escolha as categorias **Captura de Pokémon (nota 3,500+)**, **Shiny**, **Compras**, **Vendas** e **Logs do sistema**. Desmarcar todas desliga os avisos. O Deck continua registrando as ocorrências.
+Eventos de atividade, quedas de conexão, reconexões e vendas ao vivo aparecem por cinco segundos no canto inferior direito do monitor ativo, inclusive quando o Deck está na bandeja. Os avisos mostram o treinador e os detalhes do evento, usam a cor da conta e têm 100% de opacidade. O aviso de shiny inclui a sprite do Pokémon quando o jogo disponibiliza a aparência. Nas vendas, **Valor recebido** indica o valor líquido que entrou na conta após a taxa do Mercado. Clique no **×** para dispensar o aviso. No modal **Logs → Notificações**, escolha as categorias **Captura de Pokémon (nota 3,500+)**, **Shiny**, **Compras**, **Vendas** e **Logs do sistema**. Desmarcar todas desliga os avisos. O Deck continua registrando as ocorrências.
 
 Em **Logs → Vendas**, o Deck consulta o histórico do Mercado da Comunidade das contas conectadas e guarda até 120 vendas por conta. Cada registro mostra o item ou Pokémon, o nível quando informado, o preço bruto da venda em Coins ou Gemas, o treinador e o horário local da venda. Use **Atualizar vendas** para consultar novamente a conta do filtro ou todas as contas abertas.
 
@@ -74,20 +74,27 @@ A sugestão é por unidade. O Deck compara o menor anúncio com a média de vend
 2. Selecione um Pokémon da **Equipe**, **Coleção**, **Reserva** ou **Anunciados**. O seletor mostra nome, nível e nota quando disponível. Busque pelo nome, apelido ou ID para filtrar coleções grandes.
 3. Clique em **Precificar**. O card mostra os atributos e o retrato do Pokémon quando disponível. Use **Copiar preço** na moeda em que pretende anunciar.
 
-O Deck estima o preço justo e a faixa em **Gemas** e **Coins**, usando vendas comparáveis dos últimos 90 dias e anúncios em aberto. A comparação leva em conta espécie, condição shiny, nota, nível, potência, refino, golpes e poderes de combate quando disponíveis. O sinal de venda compara a concorrência atual com as vendas semelhantes dos últimos 14 dias. Se o Pokémon estiver anunciado, o card compara o preço atual com a faixa e mostra o valor sugerido.
+O Deck estima o preço justo e a faixa em **Gemas** e **Coins**, usando vendas comparáveis dos últimos 90 dias e anúncios em aberto. A comparação leva em conta espécie, condição shiny, nota, nível, potência, refino, golpes e poderes de combate quando disponíveis. O sinal de venda compara a concorrência atual com as vendas semelhantes dos últimos 21 dias. Se o Pokémon estiver anunciado, o card compara o preço atual com a faixa e mostra o valor sugerido.
 
 ### Assistente
 
-1. Abra **Mercado → Assistente** e escolha o treinador. Busque no inventário, na coleção e nos alvos do Rotom. Selecione cada item ou Pokémon e salve a regra para acompanhar vários alvos simultaneamente.
-2. Escolha o modo, a moeda, o retorno líquido desejado e a reserva de itens. Para Pokémon, informe os dias de anúncio. O Deck usa o custo confirmado por ID para Pokémon comprados. Também é possível informar o custo por unidade. Para trades entre moedas ou para descontar a diária em Coins de vendas em Gemas, informe a equivalência em Coins por Gema.
-3. Inicie o Assistente para registrar compras novas compatíveis com suas regras. O painel exibe o preço de referência, o piso com a comissão, a proposta, o líquido e o lucro estimado quando há custo disponível. O modo **Preço automático** escolhe o preço pelos comparáveis quando a margem cabe na cotação.
-4. Em **Meus anúncios**, acompanhe quantidade, preço, líquido e vencimento de cada anúncio. Use **Avaliar preço** para comparar com o mercado e **Editar no jogo** ou **Retirar no jogo** para abrir a confirmação do próprio PokéIdle. O atalho de preço de referência preenche o valor sugerido.
+Em **Mercado → Assistente → Revenda automática**, escolha o treinador e abra **Configurar**. Defina o teto por Pokémon em Coins, Gemas ou nas duas moedas. Zero desativa a moeda. Para operar em Gemas, informe quantos Coins correspondem a uma Gema no seu cálculo.
 
-O Deck desconta unidades presas, respeita a reserva pessoal e protege Pokémon da equipe, em campo, na coleção protegida ou em uso. O botão de preparação usa a conta selecionada e preenche preço, quantidade, moeda e, para Pokémon, a estadia quando essa etapa aparecer. O jogo aplica a elegibilidade, os limites, as confirmações e o 2FA. Você confirma publicações, edições e retiradas no próprio Mercado da Comunidade.
+O Assistente procura anúncios na vitrine e compara vendas recentes da mesma espécie com atributos semelhantes. Só envia a compra se houver saldo para a oferta e a taxa do anúncio e se a revenda estimar pelo menos **30% de retorno líquido**, após comissão e um dia de anúncio. O preço de revenda tem como referência o histórico e a concorrência. A operação ocupa um ciclo por conta até ser vendida, expirar ou ser encerrada pelo usuário.
 
-A estimativa considera a comissão de Coins informada pelo jogo, 15% como valor padrão, 15% para itens em Gemas e as faixas progressivas de Pokémon em Gemas. Anúncios de Pokémon incluem a diária informada pelo servidor, com padrão de 100.000 Coins. Consulte os [Termos do PokéIdle](https://pokeidle.io/terms) para ver as regras do Mercado.
+**Operações → Pokémon comprados** mostra o ID do Pokémon, os valores e o ID do anúncio confirmado. Se o jogo pedir confirmação de segurança ou ficar sem confirmar uma operação, consulte a conta no PokéIdle antes de liberar o próximo ciclo.
+
+- **Precificar** consulta preços de referência e abre as regras de acompanhamento em um modal.
+- **Meus anúncios** reúne os anúncios ativos e atalhos para avaliar, editar ou retirar no PokéIdle.
+- **Operações → Acompanhamento de itens** mantém o acompanhamento e a conciliação por lote.
+
+O Assistente e o Rotom seguem na sessão conectada enquanto você usa outra aba do Deck ou deixa a janela na bandeja. **Logs → Compras** recebe confirmações do mercado, inclusive compras do Rotom, e concilia os registros com o histórico do jogo.
+
+Os testes de desenvolvimento ficam no branch assistente-mercado.
 
 ## Modo de descanso
+
+O Deck mantém as sessões silenciadas. Com o modo **Otimizado** do jogo ligado, a cena visível é desenhada a até 30 quadros por segundo. O Deck evita desenhar a cena enquanto a sessão está oculta e reduz as atualizações do painel na bandeja.
 
 O painel abre sem carregar nenhuma página do jogo. Uma conta só cria seu WebView ao ser aberta. Ao trocar de conta, abrir **Configurações**, **Mercado** ou **Logs**, ou ir para a bandeja, o PokeIdleDECK oculta a página fora de foco e desativa a exibição da cena. As sessões abertas continuam conectadas, e os temporizadores de segundo plano ficam liberados nos perfis com DexHunt ou PokeSniper habilitado. **Encerrar sessão** fecha o WebView daquela conta, e a autenticação fica salva no perfil para a próxima abertura.
 

@@ -4,7 +4,7 @@ use tauri::{webview::WebviewBuilder, AppHandle, LogicalPosition, LogicalSize, Ma
 use webview2_com::{
     BrowserExtensionEnableCompletedHandler, CoTaskMemPWSTR, ProfileAddBrowserExtensionCompletedHandler,
     ProfileGetBrowserExtensionsCompletedHandler, Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2_13, ICoreWebView2_19, ICoreWebView2BrowserExtension, ICoreWebView2Environment8, ICoreWebView2Profile7,
+        ICoreWebView2_8, ICoreWebView2_13, ICoreWebView2_19, ICoreWebView2BrowserExtension, ICoreWebView2Environment8, ICoreWebView2Profile7,
         COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
     },
 };
@@ -228,6 +228,7 @@ pub fn open_rotom(
         position, LogicalSize::new(1.0, 1.0),
     ).map_err(super::message)?;
     let result = (|| {
+        mute(&view);
         view.hide().map_err(super::message)?;
         if name.is_some() {
             on_webview(&view, move |native| verify_profile(&profile(&native).map_err(super::message)?, name.as_deref()))?;
@@ -254,6 +255,14 @@ const ROTOM_STATUS: &str = r#"
   });
 })();
 "#;
+
+pub fn mute(view: &Webview) {
+    let _ = view.with_webview(|native| unsafe {
+        if let Ok(web) = native.controller().CoreWebView2().and_then(|web| web.cast::<ICoreWebView2_8>()) {
+            let _ = web.SetIsMuted(true);
+        }
+    });
+}
 
 pub fn memory_target(view: &Webview, low: bool) {
     let target = if low { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW }

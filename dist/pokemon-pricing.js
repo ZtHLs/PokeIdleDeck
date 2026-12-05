@@ -92,7 +92,7 @@ export function estimatePokemonPrice(owned, sales, currency, {listings = [], bou
   const sameSpecies = row => row.sameSpecies ?? (owned.speciesId != null && row.speciesId != null
     ? owned.speciesId === row.speciesId : !row.name || findText(owned.name) === findText(row.name));
   const classify = row => ({...row, sameSpecies: sameSpecies(row), logPrice: Math.log(row.price),
-    compatible: Boolean(owned.shiny) === Boolean(row.shiny) && (owned.power === 5) === (row.power === 5)
+    compatible: Boolean(owned.shiny) === Boolean(row.shiny) && (owned.power == null || row.power == null || (owned.power === 5) === (row.power === 5))
       && (!owned.rarity || !row.rarity || owned.rarity === row.rarity)});
   const sold = sales.filter(row => validPrice(row) && has(row.time) && row.time <= now && row.time >= now - 90 * day)
     .map(classify).sort((a, b) => b.time - a.time);
@@ -136,12 +136,15 @@ export function estimatePokemonPrice(owned, sales, currency, {listings = [], bou
 
 
 export function pokemonMarketSignal(estimate, {now = Date.now(), partial = false} = {}) {
-  if (partial || !estimate.suggested || estimate.confidence === 'Baixa') return 'Dados insuficientes';
+  if (!estimate.suggested) return 'Sem referências comparáveis nesta moeda';
   const rows = [...estimate.sample];
-  const recent = rows.filter(row => !row.active && row.time >= now - 14 * day);
-  const active = rows.filter(row => row.active);
-  if (recent.length < 2) return 'Aguardar · poucas vendas comparáveis em 14 dias';
-  if (!active.length) return 'Dados insuficientes sobre a concorrência';
+  const recent = rows.filter(row => !row.active && row.time >= now - 21 * day);
+  const active = rows.filter(row => row.active && row.sameSpecies);
+  if (estimate.indirect) return 'Momento incerto · referência de outras espécies';
+  if (recent.length < 2) return 'Aguardar · poucas vendas comparáveis em 21 dias';
+  if (!active.length) return partial ? 'Vendas recentes · consulta da vitrine incompleta'
+    : 'Vendas recentes · nenhum anúncio comparável encontrado';
+  if (partial || estimate.confidence === 'Baixa') return 'Momento incerto · amostra limitada ou consulta parcial';
   const sold = quantile(recent.map(row => ({value: row.adjusted, weight: row.weight})), 0.5);
   const asking = quantile(active.map(row => ({value: row.adjusted, weight: row.weight})), 0.25);
   if (asking < sold + Math.log(0.9)) return 'Aguardar · concorrência abaixo das vendas recentes';

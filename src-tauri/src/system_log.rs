@@ -51,6 +51,7 @@ impl Entry {
             map: None,
             hunt: None,
             positive,
+            visual: None,
         })
     }
 }

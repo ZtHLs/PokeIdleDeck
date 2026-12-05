@@ -244,3 +244,18 @@ input[type="checkbox"] { accent-color: var(--accent); }
   .mode { margin-left: 0; }
   nav .account-tab { gap: 3px; padding-inline: 4px; font-size: 12px; }
 }
+
+.assistant-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 10px 16px; }
+.assistant-tabs button[aria-pressed="true"] { border-color: var(--accent, var(--gold)); color: var(--gold); }
+.assistant-radar { padding: 14px; border: 1px solid var(--border); border-radius: 12px; }
+.assistant-radar h3, #assistant-trade-status { margin-block: 0 5px; }
+.assistant-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 12px; margin-block: 14px; }
+.assistant-fields label { display: grid; gap: 5px; }
+.assistant-fields input { min-width: 0; width: 100%; }
+#assistant-trade-dialog, #assistant-rule-dialog { width: min(540px, calc(100vw - 32px)); }
+#assistant-trade-orders { margin-block: 12px; }
+#assistant-trade-orders li { display: grid; gap: 4px; margin-block: 8px; }
+#assistant-status:empty, #assistant-quote-detail:empty, #assistant-summary:empty, #assistant-skipped:empty,
+#assistant-trade-error:empty { display: none; }
+
+.log-list > li, #journal > li { content-visibility: auto; contain-intrinsic-size: auto 58px; }
