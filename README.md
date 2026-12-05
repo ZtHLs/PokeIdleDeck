@@ -78,11 +78,11 @@ O Deck estima o preço justo e a faixa em **Gemas** e **Coins**, usando vendas c
 
 ### Assistente
 
-Em **Mercado → Assistente → Revenda automática**, escolha o treinador e abra **Configurar**. Defina o teto por Pokémon em Coins, Gemas ou nas duas moedas. Zero desativa a moeda. Para operar em Gemas, informe quantos Coins correspondem a uma Gema no seu cálculo.
+Em **Mercado → Assistente → Revenda automática**, escolha o treinador e abra **Configurar**. A revenda usa até 75% do saldo atualizado de cada moeda dessa conta, incluindo a diária em Coins dos Pokémon. Para avaliar essa diária em uma venda em Gemas, o Assistente usa o câmbio informado ou uma referência conservadora de itens vendidos nas duas moedas.
 
-O Assistente procura anúncios na vitrine e compara vendas recentes da mesma espécie com atributos semelhantes. Só envia a compra se houver saldo para a oferta e a taxa do anúncio e se a revenda estimar pelo menos **30% de retorno líquido**, após comissão e um dia de anúncio. O preço de revenda tem como referência o histórico e a concorrência. A operação ocupa um ciclo por conta até ser vendida, expirar ou ser encerrada pelo usuário.
+O Assistente compara Pokémon de atributos semelhantes e preços por unidade de itens negociáveis. Exige pelo menos três vendas consistentes, considera a tendência recente e a concorrência e exige ao menos **30% de retorno líquido estimado**. O preço de compra não limita o preço de revenda. Para ofertas novas ou editadas, aguarda o horário de compra informado pelo servidor (dois minutos após publicação ou mudança de preço/moeda) e reconfirma preço e saldo. A compra ou retirada inicia uma espera de 30 minutos para anunciar novamente. **Meus anúncios** mostra o horário de liberação da edição de preço informado pelo jogo.
 
-**Operações → Pokémon comprados** mostra o ID do Pokémon, os valores e o ID do anúncio confirmado. Se o jogo pedir confirmação de segurança ou ficar sem confirmar uma operação, consulte a conta no PokéIdle antes de liberar o próximo ciclo.
+**Operações → Compras automáticas** mostra o ativo, os valores e o ID do anúncio confirmado. Cada conta acompanha uma operação por vez. A automação funciona com o Rotom desligado e revisa o preço dos próprios anúncios conforme o histórico, a concorrência, a margem e o horário permitido pelo jogo. Se o jogo pedir confirmação de segurança, consulte a conta no PokéIdle.
 
 - **Precificar** consulta preços de referência e abre as regras de acompanhamento em um modal.
 - **Meus anúncios** reúne os anúncios ativos e atalhos para avaliar, editar ou retirar no PokéIdle.

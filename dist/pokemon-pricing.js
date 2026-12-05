@@ -248,6 +248,49 @@ export function createPokemonPricing(get, invoke, events, purchases) {
     if (typeof portrait === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(portrait)) return portrait;
   }
 
+  const salePortraits = new Map();
+  const waitingSprites = new Map();
+  let spriteBatch;
+  const spriteObserver = new IntersectionObserver(entries => {
+    for (const {target, isIntersecting} of entries) {
+      if (!isIntersecting) continue;
+      spriteObserver.unobserve(target);
+      const look = Number(target.dataset.look);
+      if (salePortraits.has(look)) {
+        if (salePortraits.get(look)) target.src = salePortraits.get(look);
+      } else {
+        if (!waitingSprites.has(look)) waitingSprites.set(look, new Set());
+        waitingSprites.get(look).add(target);
+      }
+    }
+    loadSaleSprites();
+  });
+
+  function loadSaleSprites() {
+    if (spriteBatch || index == null || !waitingSprites.size) return;
+    const ids = [...waitingSprites.keys()].slice(0, 8);
+    const requestId = ++sequence;
+    spriteBatch = requestId;
+    const complete = (replies = []) => {
+      if (spriteBatch !== requestId) return;
+      clearTimeout(portraitRequests.get(requestId)?.timeout);
+      portraitRequests.delete(requestId);
+      spriteBatch = undefined;
+      for (const id of ids) {
+        const src = spriteUrl(replies.find(reply => reply.id === id)?.portrait);
+        salePortraits.set(id, src);
+        if (salePortraits.size > 128) salePortraits.delete(salePortraits.keys().next().value);
+        for (const img of waitingSprites.get(id) ?? []) if (src && img.isConnected) img.src = src;
+        waitingSprites.delete(id);
+      }
+      loadSaleSprites();
+      requestPortraits();
+    };
+    portraitRequests.set(requestId, {complete, timeout: setTimeout(complete, 6500)});
+    invoke('request_pokemon_market', {index, requestId, pokemonId: null, cancel: false, portraitIds: ids, byLook: true})
+      .catch(() => complete());
+  }
+
   function requestPortraits() {
     if (index == null || portraitRequests.size) return;
     const ids = [...images.keys()].filter(id => !portraits.has(id)).slice(0, 8);
@@ -343,6 +386,7 @@ export function createPokemonPricing(get, invoke, events, purchases) {
     salesPeriod.hidden = !showSales;
     salesSort.options[0].text = source === 'all' ? 'Anúncios e vendas recentes'
       : showListings ? 'Anúncios recentes' : 'Vendas recentes';
+    spriteObserver.disconnect();
     const headers = ['Origem', 'Pokémon',
       ...(showListings ? ['Preço atual', 'Data do anúncio'] : []),
       ...(showSales ? ['Preço de venda', 'Data da venda'] : []),
@@ -389,7 +433,7 @@ export function createPokemonPricing(get, invoke, events, purchases) {
         has(sale.potential) ? 'Pot. ' + format(sale.potential) : '',
         has(sale.quality) ? 'Qual. ' + format(sale.quality) : '',
         has(sale.iv) ? 'IV ' + format(sale.iv) : '', upgrades].filter(Boolean).join(' · ');
-      const values = [origin, (sale.name || '—') + (sale.shiny ? ' ✨' : ''),
+      const values = [origin, (sale.name || (sale.sameSpecies && estimate.profile.name) || ('Espécie #' + (sale.speciesId ?? '?'))) + (sale.shiny ? ' ✨' : ''),
         ...(showListings ? [sale.active ? price : '—',
           sale.active && has(sale.listedAt) ? date.format(sale.listedAt) : '—'] : []),
         ...(showSales ? [sale.active ? '—' : price, sale.active ? '—' : date.format(sale.time)] : []),
@@ -400,6 +444,20 @@ export function createPokemonPricing(get, invoke, events, purchases) {
         const cell = row.insertCell();
         cell.dataset.label = headers[index];
         cell.textContent = value;
+        if (index === 1 && (sale.look || (sale.sameSpecies && currentReply?.portrait))) {
+          const img = document.createElement('img');
+          img.width = img.height = 28;
+          img.alt = '';
+          img.decoding = 'async';
+          img.className = 'comparable-sprite';
+          const known = salePortraits.get(sale.look) || (sale.sameSpecies && sale.shiny === estimate.profile.shiny && spriteUrl(currentReply?.portrait));
+          if (known) img.src = known;
+          else if (sale.look) {
+            img.dataset.look = String(sale.look);
+            spriteObserver.observe(img);
+          }
+          cell.prepend(img);
+        }
       });
       fragment.append(row);
     }
@@ -594,6 +652,10 @@ export function createPokemonPricing(get, invoke, events, purchases) {
     filters.forEach(filter => { filter.disabled = true; });
     for (const {timeout} of portraitRequests.values()) clearTimeout(timeout);
     portraitRequests.clear();
+    spriteObserver.disconnect();
+    spriteBatch = undefined;
+    waitingSprites.clear();
+    salePortraits.clear();
     portraits.clear();
     images.clear();
     search.value = '';

@@ -295,7 +295,7 @@ async fn request_market_quotes(webview: Webview, app: AppHandle, index: usize, r
 }
 
 #[tauri::command]
-async fn request_pokemon_market(webview: Webview, app: AppHandle, index: usize, request_id: u32, pokemon_id: Option<u32>, cancel: bool, portrait_ids: Option<Vec<u32>>, item_id: Option<u32>) -> Result<(), String> {
+async fn request_pokemon_market(webview: Webview, app: AppHandle, index: usize, request_id: u32, pokemon_id: Option<u32>, cancel: bool, portrait_ids: Option<Vec<u32>>, item_id: Option<u32>, by_look: Option<bool>) -> Result<(), String> {
     require_dashboard(&webview)?;
     validate_index(index)?;
     if portrait_ids.as_ref().is_some_and(|ids| ids.len() > 8) {
@@ -307,9 +307,10 @@ async fn request_pokemon_market(webview: Webview, app: AppHandle, index: usize, 
         return Err("Abra o PokéIdle na conta selecionada.".into());
     }
     let pokemon_id = serde_json::json!(pokemon_id);
+    let by_look = by_look.unwrap_or(false);
     let portrait_ids = serde_json::json!(portrait_ids);
     let item_id = serde_json::json!(item_id);
-    let script = format!("window.idleDeckPokemonMarket?.({request_id}, {pokemon_id}, {cancel}, {portrait_ids}, {item_id}) ?? false");
+    let script = format!("window.idleDeckPokemonMarket?.({request_id}, {pokemon_id}, {cancel}, {portrait_ids}, {item_id}, {by_look}) ?? false");
     if cancel { return view.eval(script).map_err(message); }
     view.eval_with_callback(script, move |value| {
         if value != "true" {

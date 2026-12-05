@@ -197,8 +197,6 @@ export function createAssistant(get, invoke, events, openAccount) {
     const config = tradeAccount?.snapshot.trade;
     if (!config) return;
     const {elements} = tradeForm;
-    elements.coinCap.value = config.coins ?? 0;
-    elements.gemCap.value = config.gems ?? 0;
     elements.margin.value = config.margin ?? 30;
     elements.exchange.value = config.exchange ?? '';
     get('assistant-trade-error').textContent = '';
@@ -208,17 +206,11 @@ export function createAssistant(get, invoke, events, openAccount) {
     event.preventDefault();
     if (pendingTrade || tradeAccount?.key !== selectedAccount()?.key) return;
     const {elements} = tradeForm;
-    const coinCap = elements.coinCap.valueAsNumber;
-    const gemCap = elements.gemCap.valueAsNumber;
     const exchange = elements.exchange.valueAsNumber || null;
     const error = get('assistant-trade-error');
-    if (!(coinCap || gemCap) || (gemCap && !exchange)) {
-      error.textContent = 'Informe pelo menos um teto. Para operar em Gemas, informe também o câmbio.';
-      return;
-    }
     pendingTrade = true;
     try {
-      await invokeTrade(tradeAccount, {action: 'tradeStart', coinCap, gemCap, exchange,
+      await invokeTrade(tradeAccount, {action: 'tradeStart', exchange,
         margin: elements.margin.valueAsNumber});
       tradeDialog.close();
     } catch (cause) {
@@ -254,6 +246,13 @@ export function createAssistant(get, invoke, events, openAccount) {
       config.coins ? 'Até ' + money(config.coins, 'coins') : '',
       config.gems ? 'Até ' + money(config.gems, 'gems') : '', config.margin + '% de retorno mínimo',
       config.status].filter(Boolean).join(' · ') : 'Aguardando sessão do PokéIdle.';
+    const preview = get('assistant-trade-preview');
+    const current = config?.preview;
+    if (preview.dataset.key !== (current?.key ?? '') || preview.dataset.icon !== (current?.icon ?? '')) {
+      preview.dataset.key = current?.key ?? '';
+      preview.dataset.icon = current?.icon ?? '';
+      preview.replaceChildren(...(current ? [asset(current.name, current.icon)] : []));
+    }
     if (tab !== 'operations' || operationTab !== 'auto') return;
     const orders = get('assistant-trade-orders');
     const phases = {buying: 'Aguardando confirmação da compra', owned: 'Comprado · aguardando anúncio',
@@ -265,7 +264,9 @@ export function createAssistant(get, invoke, events, openAccount) {
       const title = document.createElement('strong');
       const detail = document.createElement('small');
       const currency = order.currency === 'orb' ? 'gems' : 'coins';
-      title.textContent = order.name + ' · Pokémon #' + order.pokemonId;
+      const key = order.itemId ? 'item:' + order.itemId : 'pokemon:' + order.pokemonId;
+      title.append(asset(order.name + (order.itemId ? ' · Item #' + order.itemId : ' · Pokémon #' + order.pokemonId),
+        current?.key === key ? current.icon : account.snapshot.targets?.find(target => target.key === key)?.icon));
       detail.textContent = [phases[order.phase], 'Compra ' + money(order.cost, currency),
         'Revenda ' + money(order.ask, currency), order.net && 'Recebido ' + money(order.net, currency),
         order.listingId && 'Anúncio #' + order.listingId].filter(Boolean).join(' · ');
@@ -626,6 +627,8 @@ export function createAssistant(get, invoke, events, openAccount) {
       : /^\/(assets|img)\/[\w%./-]+$/.test(icon) ? 'https://pokeidle.io' + icon : null);
     if (url) {
       const image = document.createElement('img');
+      image.loading = 'lazy';
+      image.decoding = 'async';
       image.src = url;
       image.alt = '';
       image.width = image.height = 32;
@@ -683,7 +686,13 @@ export function createAssistant(get, invoke, events, openAccount) {
         trades.length + ' vendas em sete dias', result.reason].filter(Boolean).join(' · ')};
   }
 
+  let editUnlockTimer;
   function renderListings(account) {
+    clearTimeout(editUnlockTimer);
+    const deadlines = (account?.snapshot.listings?.items ?? []).map(entry => entry.editableAt).filter(end => end > Date.now());
+    if (deadlines.length) editUnlockTimer = setTimeout(() => {
+      if (tab === 'listings' && selectedAccount()?.key === account.key) renderListings(account);
+    }, Math.min(...deadlines) - Date.now() + 10);
     const listing = account?.snapshot.listings;
     if (!account || listing) listingStatus.textContent = listing
       ? listing.count + (listing.count === 1 ? ' anúncio ativo' : ' anúncios ativos') : '';
@@ -733,10 +742,17 @@ export function createAssistant(get, invoke, events, openAccount) {
       const assess = actionButton('Avaliar preço', () => query(account, key, entry.pokemonId
         ? {pokemonId: entry.pokemonId} : {itemId: entry.itemId}));
       assess.disabled = Boolean(request);
-      controls.append(assess, actionButton('Editar no jogo', () => gameAction(account, {
+      const editButton = (label, action) => {
+        const button = actionButton(label, action);
+        button.disabled = entry.editableAt > Date.now();
+        if (button.disabled) button.title = 'Edição liberada às ' + new Date(entry.editableAt).toLocaleTimeString('pt-BR');
+        return button;
+      };
+      if (entry.editableAt > Date.now()) info.append(' · Edição às ' + new Date(entry.editableAt).toLocaleTimeString('pt-BR'));
+      controls.append(assess, editButton('Editar no jogo', () => gameAction(account, {
         action: 'edit', id: entry.id, currency: entry.currency, price: entry.price,
       })), actionButton('Retirar no jogo', () => gameAction(account, {action: 'remove', id: entry.id})));
-      if (fair && fair !== entry.price) controls.append(actionButton('Preparar preço de referência', () => gameAction(account, {
+      if (fair && fair !== entry.price) controls.append(editButton('Preparar preço de referência', () => gameAction(account, {
         action: 'edit', id: entry.id, currency: entry.currency, price: fair,
       })));
       row.append(controls);

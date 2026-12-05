@@ -70,6 +70,42 @@
   let trade;
   let tradeRequest;
   let tradeTimer;
+  let tradePreview;
+  let tradeExchange;
+  let heldOffer;
+  const marketChanges = new Map();
+  const marketWait = 30 * 60_000;
+
+  function availableBudget(currency) {
+    const balance = wallet?.[currency === 'gold' ? 'coins' : 'gems'];
+    return Number.isSafeInteger(balance) && balance > 0 ? Number(BigInt(balance) * 3n / 4n) : 0;
+  }
+
+  function marketLock(key) {
+    return trade?.locks?.[key] ?? 0;
+  }
+
+  function lockMarket(key, until) {
+    if (!trade || !key || !until || marketLock(key) >= until) return;
+    const locks = Object.fromEntries(Object.entries(trade.locks ?? {}).filter(([, end]) => end > Date.now()));
+    saveTrade({...trade, locks: {...locks, [key]: until}});
+  }
+
+  function assetKey(entry) {
+    return entry?.pokemonId ? 'pokemon:' + entry.pokemonId : entry?.itemId ? 'item:' + entry.itemId : undefined;
+  }
+
+  function previewTrade(entry) {
+    const key = assetKey(entry);
+    if (!key || tradePreview?.key === key) return;
+    const preview = {key, name: entry.name, icon: entry.itemId ? assistantItemIcon(entry.itemId) : undefined};
+    tradePreview = preview;
+    if (entry.visual) Promise.resolve(pokemonPortrait(entry.visual, tradeCatalog)).then(icon => {
+      if (tradePreview === preview && icon) { preview.icon = icon; scheduleAssistant(); }
+    });
+    scheduleAssistant();
+  }
+
   let tradeCycle = 0;
   let tradeCatalog;
   let tradeStatus;
@@ -108,15 +144,15 @@
 
   function tradeReads(message, receive) {
     const seq = ++marketSequence;
-    const aba = message.t === 'market.listar' ? 'vitrine' : 'historicoGlobal';
-    tradeRequest = {seq, aba, receive, expires: Date.now() + 8000};
+    const aba = {'market.listar': 'vitrine', 'market.item': 'item', 'market.itens': 'itens', 'market.historicoGlobal': 'historicoGlobal'}[message.t];
+    tradeRequest = {seq, aba, itemId: message.itemId, currency: message.moeda, receive, expires: Date.now() + 8000};
     if (tradeSend({...message, seq})) return;
     tradeRequest = undefined;
   }
 
   function tradeSnapshot() {
     if (!trade) return;
-    return {enabled: trade.enabled, coins: trade.coins, gems: trade.gems, margin: trade.margin,
+    return {enabled: trade.enabled, coins: availableBudget('gold'), gems: availableBudget('orb'), preview: tradePreview, margin: trade.margin,
       exchange: trade.exchange, status: tradeStatus, orders: trade.orders.slice(0, 12)};
   }
 
@@ -141,9 +177,10 @@
       && Math.abs(Number(candidate.refinoTotal ?? candidate.refino ?? 0) - Number(other.refinoTotal ?? other.refino ?? 0)) <= 1;
   }
 
-  function tradeNet(price, currency) {
+  function tradeNet(price, currency, pokemon) {
     const gross = BigInt(price);
     if (currency === 'gold') return gross - (gross * BigInt(Math.ceil(goldFeePct * 100)) + 9999n) / 10000n;
+    if (!pokemon) return gross - (gross * 1500n + 9999n) / 10000n;
     const first = gross < 500n ? gross : 500n;
     const second = gross - first < 4500n ? gross - first : 4500n;
     return gross - (first * 1300n + second * 1000n + (gross - first - second) * 750n + 9999n) / 10000n;
@@ -154,58 +191,114 @@
   }
 
   function tradeMarketOffer(line, currency) {
-    return line?.tipo === 'pokemon' && positiveInteger(line.id) && positiveInteger(line.preco)
-      && positiveInteger(line.ficha?.id ?? line.pokemonId) && line.moeda === currency && clean(line.vendedor)
-      && clean(line.vendedor) !== trainer.name && (!line.estado || line.estado === 'aberto')
-      && !line.ficha?.leilao && !line.leilao && !line.contaBanida
+    const item = line?.tipo === 'item' && itemCatalogById.get(line.itemId);
+    const eligible = item ? item.id !== 5 && !['stone', 'casa', 'bicicleta'].includes(item.categoria)
+      : line?.tipo === 'pokemon' && positiveInteger(line.ficha?.id ?? line.pokemonId);
+    return eligible && positiveInteger(line.id) && positiveInteger(line.preco)
+      && line.moeda === currency && clean(line.vendedor) && clean(line.vendedor) !== trainer.name
+      && (!line.estado || line.estado === 'aberto') && !line.ficha?.leilao && !line.leilao && !line.contaBanida
       && (!line.expiraEm || line.expiraEm > Date.now() - serverOffset);
   }
 
-  function checkTradeOffer(offer, currency) {
+  function tradeReference(sales) {
+    const median = values => values.sort((a, b) => a - b)[Math.floor((values.length - 1) / 2)];
+    const center = median(sales.map(sale => sale.price));
+    const typical = sales.filter(sale => sale.price >= center / 2 && sale.price <= center * 2);
+    if (typical.length < 3) return;
+    const average = Math.floor(typical.reduce((sum, sale) => sum + sale.price / typical.length, 0));
+    const recent = typical.filter(sale => Date.now() - sale.time <= 7 * pokemonMarketDay);
+    const recentMedian = recent.length >= 3 ? median(recent.map(sale => sale.price)) : center;
+    return Math.min(recentMedian, Math.max(center, average));
+  }
+
+  function checkTradeOffer(offer, currency, listedOrder) {
     if (!trade.enabled || !trainer) return;
-    tradeReads({t: 'market.historicoGlobal', pagina: 0, tipo: 'pokemon', moeda: currency,
-      busca: offer.ficha.nome, soShiny: offer.ficha.shiny ? 1 : 0, soP5: offer.ficha.potencia === 5 ? 1 : 0}, packet => {
+    const pokemon = offer.tipo === 'pokemon';
+    const identity = pokemon ? {pokemonId: offer.ficha.id ?? offer.pokemonId,
+      visual: {speciesId: offer.ficha.speciesId, shiny: offer.ficha.shiny, looktype: offer.ficha.looktype, lookShiny: offer.ficha.lookShiny}}
+      : {itemId: offer.itemId};
+    const name = pokemon ? clean(offer.ficha.nome) : itemCatalogById.get(offer.itemId)?.nome;
+    previewTrade({...identity, name});
+    tradeStatus = (listedOrder ? 'Reavaliando anúncio · ' : 'Analisando compra · ') + name;
+    scheduleAssistant();
+    const filters = pokemon ? {busca: name, soShiny: offer.ficha.shiny ? 1 : 0, soP5: offer.ficha.potencia === 5 ? 1 : 0}
+      : {itemId: offer.itemId};
+    tradeReads({t: 'market.historicoGlobal', pagina: 0, tipo: offer.tipo, moeda: currency, ...filters}, packet => {
       const sold = new Map();
       for (const line of packet.linhas ?? []) {
-        const price = positiveInteger(line.bruto);
+        const price = pokemon ? positiveInteger(line.bruto) : listingValues(line).unitPrice;
         const time = marketTimestamp(line.em);
-        if (line.id == null || line.moeda !== currency || line.tipo !== 'pokemon' || !price || !time
-          || Date.now() - time > 30 * pokemonMarketDay || line.ficha?.leilao || line.contaBanida
-          || !comparableTradePokemon(offer.ficha, tradeFicha(line))) continue;
-        sold.set(line.id, price);
+        if (line.id == null || line.moeda !== currency || line.tipo !== offer.tipo || !price || !time
+          || Date.now() - time > 30 * pokemonMarketDay || line.ficha?.leilao || line.contaBanida) continue;
+        if (pokemon ? !comparableTradePokemon(offer.ficha, tradeFicha(line))
+          : (line.itemId ?? line.ficha?.itemId) != null ? Number(line.itemId ?? line.ficha.itemId) !== offer.itemId
+            : clean(line.descricao) !== name) continue;
+        sold.set(line.id, {price, time});
       }
-      if (sold.size < 3) {
-        tradeStatus = (clean(offer.ficha.nome) ?? 'Oferta') + ' · menos de três vendas comparáveis nesta moeda.';
+      const fair = tradeReference([...sold.values()]);
+      if (!fair) {
+        tradeStatus = name + ' · faltam vendas comparáveis consistentes nesta moeda.';
         scheduleAssistant();
         return;
       }
-      const prices = [...sold.values()].sort((a,b) => a - b);
-      const fair = prices[Math.floor((prices.length - 1) * 0.25)];
-      tradeReads({t: 'market.listar', pagina: 0, tipo: 'pokemon', moeda: currency, ordem: 'menor_preco',
-        especieId: offer.ficha.speciesId, soShiny: Boolean(offer.ficha.shiny), soP5: offer.ficha.potencia === 5}, live => {
-        const listings = (live.linhas ?? []).filter(line => tradeMarketOffer(line, currency));
-        const current = listings.find(line => line.id === offer.id && line.preco === offer.preco);
+      const query = pokemon ? {t: 'market.listar', pagina: 0, tipo: 'pokemon', ordem: 'menor_preco',
+        especieId: offer.ficha.speciesId, soShiny: Boolean(offer.ficha.shiny), soP5: offer.ficha.potencia === 5}
+        : {t: 'market.item', itemId: offer.itemId};
+      tradeReads({...query, moeda: currency}, live => {
+        const listings = (live.linhas ?? []).filter(line => tradeMarketOffer(line, currency) && line.tipo === offer.tipo);
+        const current = listedOrder ? offer : listings.find(line => line.id === offer.id && line.preco === offer.preco
+          && (pokemon ? (line.ficha?.id ?? line.pokemonId) === identity.pokemonId : line.itemId === offer.itemId));
         if (!current || !trade.enabled || !trainer || !Number.isFinite(goldFeePct)) return;
-        const competing = listings.filter(line => line.id !== current.id && comparableTradePokemon(offer.ficha, tradeFicha(line)));
+        const competing = listings.filter(line => (line.id !== current.id || (!pokemon && line.qtd > 1))
+          && (pokemon ? comparableTradePokemon(offer.ficha, tradeFicha(line)) : line.itemId === offer.itemId));
         const ask = Math.min(fair, ...competing.map(line => Number(line.preco) - 1));
-        const cost = positiveInteger(current.preco);
-        const dailyFee = pokemonMarketRules?.dailyFee;
-        const minimum = currency === 'gold' ? pokemonMarketRules?.goldMinimum : pokemonMarketRules?.orbMinimum;
-        const exchange = currency === 'orb' ? trade.exchange : 1;
-        const balance = currency === 'gold' ? wallet?.coins : wallet?.gems;
-        if (!positiveInteger(ask) || !minimum || ask < minimum || !dailyFee || !exchange
-          || !Number.isSafeInteger(wallet?.coins) || !Number.isSafeInteger(balance)
-          || cost > (currency === 'gold' ? trade.coins : trade.gems) || cost > balance
-          || wallet.coins < dailyFee + (currency === 'gold' ? cost : 0)) return;
-        const net = tradeNet(ask, currency) * BigInt(exchange) - BigInt(dailyFee);
-        if (net * 100n < BigInt(cost) * BigInt(exchange) * BigInt(100 + trade.margin)) {
-          tradeStatus = clean(current.ficha.nome) + ' · oferta abaixo do retorno líquido exigido.';
+        const cost = listedOrder?.cost ?? current.preco;
+        const dailyFee = pokemon ? pokemonMarketRules.dailyFee : 0;
+        const minimum = currency === 'gold' ? pokemonMarketRules.goldMinimum : pokemonMarketRules.orbMinimum;
+        const exchange = currency === 'orb' && dailyFee ? trade.exchange || tradeExchange : 1;
+        if (!exchange) {
+          tradeStatus = name + ' · aguardando câmbio para calcular a diária em Coins.';
           scheduleAssistant();
           return;
         }
-        const order = {id: positiveInteger(current.id), pokemonId: positiveInteger(current.ficha.id ?? current.pokemonId),
-          name: clean(current.ficha.nome), cost, currency, ask, dailyFee, fee: goldFeePct, timestamp: Date.now(), phase: 'buying'};
-        if (ownedPokemon.has(order.pokemonId) || trade.orders.some(entry => entry.id === order.id)) return;
+        if (!positiveInteger(ask) || ask < minimum) return;
+        if (!listedOrder && (cost > availableBudget(currency)
+          || dailyFee + (currency === 'gold' ? cost : 0) > availableBudget('gold'))) return;
+        const net = tradeNet(ask, currency, pokemon) * BigInt(exchange) - BigInt(dailyFee);
+        if (net * 100n < BigInt(cost) * BigInt(exchange) * BigInt(100 + trade.margin)) {
+          tradeStatus = name + ' · oferta abaixo do retorno líquido exigido.';
+          scheduleAssistant();
+          return;
+        }
+        if (listedOrder) {
+          const tracked = trade.orders.find(entry => entry.id === listedOrder.id);
+          const mine = assistantListings?.items.find(line => line.id === listedOrder.listingId);
+          if (tracked?.phase !== 'listed' || mine?.price !== offer.preco || mine.currency !== currency
+            || ask === mine.price || Math.max(mine.editableAt, marketLock('edit:' + mine.id)) > Date.now()) return;
+          if (tradeProtection?.anuncio) return stopTradeForSecurity();
+          const nextReviewAt = Date.now() + marketWait;
+          if (!sameTradeOrder(tracked, {nextReviewAt, proposedPrice: ask})) return;
+          if (tradeSend({t: 'market.editar', id: mine.id, preco: ask, moeda: currency})) {
+            lockMarket('edit:' + mine.id, nextReviewAt);
+            tradeStatus = 'Edição enviada · aguardando preço confirmado.';
+            refreshAssistantListings();
+          }
+          return;
+        }
+        const changedAt = marketListingDate({em: current.editadoEm}, Date.now() - serverOffset);
+        const createdAt = marketListingDate(current, Date.now() - serverOffset);
+        const release = positiveInteger(current.compravelEm) || (Math.max(changedAt ?? 0, createdAt ?? 0) + 120_000);
+        const remaining = release + serverOffset - Date.now();
+        if (remaining > 0) {
+          heldOffer = {offer, currency};
+          tradeStatus = name + ' · compra liberada às ' + new Date(release + serverOffset).toLocaleTimeString('pt-BR');
+          scheduleAssistant();
+          scheduleTrade(remaining);
+          return;
+        }
+        const order = {id: current.id, ...identity, name, cost, currency, ask, dailyFee, fee: goldFeePct,
+          timestamp: Date.now(), phase: 'buying'};
+        if ((pokemon && ownedPokemon.has(order.pokemonId)) || trade.orders.some(entry => entry.id === order.id)) return;
         if (!saveTrade({...trade, orders: [order, ...trade.orders].slice(0, 80)})) return;
         rememberPurchase({t: 'market.comprar', id: order.id, qtd: 1, preco: cost, moeda: currency});
         if (!tradeSend({t: 'market.comprar', id: order.id, qtd: 1, preco: cost, moeda: currency, sorteioUi: 1})) {
@@ -222,13 +315,14 @@
     if (!trainer || !trade?.enabled || gameSocket?.readyState !== WebSocket.OPEN) return;
     scheduleTrade(24_000);
     const order = trade.orders.find(entry => ['buying', 'owned', 'listing', 'listed'].includes(entry.phase));
+    if (order) previewTrade({...order, visual: order.visual ?? ownedPokemon.get(order.pokemonId)});
     if (order?.phase === 'listed') {
       if (order.expires && Date.now() - serverOffset > order.expires) {
         refreshAssistantListings();
         if (ownedPokemon.has(order.pokemonId) && !assistantListedPokemon.has(order.pokemonId)) {
           sameTradeOrder(order, {phase: 'expired'});
         } else requestMarketHistory('sales');
-      }
+      } else if (Date.now() >= (order.nextReviewAt ?? 0)) refreshAssistantListings();
       return;
     }
     if (order?.phase === 'buying' || order?.phase === 'listing') {
@@ -242,15 +336,25 @@
     }
     if (order?.phase === 'owned') {
       if (tradeProtection?.anuncio) return stopTradeForSecurity(order);
+      const until = Math.max(order.readyAt ?? order.timestamp + marketWait, marketLock(assetKey(order)));
+      if (until > Date.now()) {
+        tradeStatus = 'Aguardando revenda até ' + new Date(until).toLocaleTimeString('pt-BR');
+        scheduleAssistant();
+        scheduleTrade(until - Date.now());
+        return;
+      }
       const pokemon = ownedPokemon.get(order.pokemonId);
-      if (!pokemon || pokemonLocation(pokemon) || pokemon.starter || pokemon.heldItemId || pokemon.skinId || pokemon.skin
-        || houses?.lista?.some(house => house.postos?.some(value => Number(value) === order.pokemonId))) return;
-      if (assistantListedPokemon.has(order.pokemonId)) return reconcileTradeListings();
-      if (!assistantListings || !(wallet?.coins >= order.dailyFee) || pokemonMarketRules?.dailyFee !== order.dailyFee
+      if (order.pokemonId && (!pokemon || pokemonLocation(pokemon) || pokemon.starter || pokemon.heldItemId || pokemon.skinId || pokemon.skin
+        || houses?.lista?.some(house => house.postos?.some(value => Number(value) === order.pokemonId)))) return;
+      if (order.itemId && !((inventory?.[order.itemId] ?? 0) - (inventoryLocks?.[order.itemId] ?? 0) >= 1)) return;
+      if (order.pokemonId && assistantListedPokemon.has(order.pokemonId)) return reconcileTradeListings();
+      if (!assistantListings || !(wallet?.coins >= order.dailyFee) || (order.pokemonId && pokemonMarketRules?.dailyFee !== order.dailyFee)
         || (order.currency === 'gold' && goldFeePct !== order.fee)) return;
-      if (!sameTradeOrder(order, {phase: 'listing', sentAt: Date.now()})) return;
-      if (!tradeSend({t: 'market.criar', tipo: 'pokemon', pokemonId: order.pokemonId,
-        casaId: null, bicicletaId: null, qtd: 1, preco: order.ask, moeda: order.currency, dias: 1})) {
+      const existing = order.itemId ? assistantListings.items.filter(line => line.itemId === order.itemId).map(line => line.id) : undefined;
+      if (order.itemId && assistantListings.count > assistantListings.items.length) return;
+      if (!sameTradeOrder(order, {phase: 'listing', existing, sentAt: Date.now()})) return;
+      if (!tradeSend({t: 'market.criar', tipo: order.itemId ? 'item' : 'pokemon', itemId: order.itemId, pokemonId: order.pokemonId,
+        casaId: null, bicicletaId: null, qtd: 1, preco: order.ask, moeda: order.currency, dias: order.itemId ? null : 1})) {
         sameTradeOrder(order, {phase: 'owned'});
       }
       return;
@@ -260,16 +364,44 @@
       scheduleTrade(4000);
       return;
     }
-    const currencies = [trade.coins && 'gold', trade.gems && 'orb'].filter(Boolean);
+    if (heldOffer) {
+      const {offer, currency} = heldOffer;
+      heldOffer = undefined;
+      checkTradeOffer(offer, currency);
+      return;
+    }
+    const currencies = ['gold', 'orb'].filter(currency => availableBudget(currency) > 0);
     if (!currencies.length) return;
     if (!tradeCatalog) void getScoreCatalog()?.then(catalog => { tradeCatalog = catalog; });
     const cycle = tradeCycle++;
     const currency = currencies[cycle % currencies.length];
-    const cap = currency === 'gold' ? trade.coins : trade.gems;
+    const cap = availableBudget(currency);
+    tradePreview = undefined;
     tradeStatus = 'Buscando ' + (currency === 'gold' ? 'em Coins' : 'em Gemas') + ' na vitrine.';
     scheduleAssistant();
+    if (Math.floor(cycle / currencies.length) % 2 && itemCatalogById.size) {
+      tradeReads({t: 'market.itens'}, packet => {
+        const choices = Object.entries(packet.resumo ?? {}).map(([id, row]) => {
+          const price = row[currency === 'gold' ? 'minGold' : 'minOrb'];
+          return {id: Number(id), price, ratio: (packet.medias?.[id]?.[currency]?.media ?? 0) / price};
+        }).filter(item => itemCatalogById.has(item.id) && item.id !== 5
+          && !['stone', 'casa', 'bicicleta'].includes(itemCatalogById.get(item.id).categoria)
+          && positiveInteger(item.price) && item.price <= cap && item.ratio > 1
+          && (tradeSeen.get(currency + ':' + item.id) ?? 0) < Date.now() - 600_000)
+          .sort((a, b) => b.ratio - a.ratio);
+        if (!choices.length) return;
+        const itemId = choices[0].id;
+        rememberTradeCandidate(currency + ':' + itemId);
+        tradeReads({t: 'market.item', moeda: currency, itemId}, page => {
+          const offer = (page.linhas ?? []).filter(line => line.itemId === itemId && tradeMarketOffer(line, currency)
+            && line.preco <= cap).sort((a, b) => a.preco - b.preco)[0];
+          if (offer) checkTradeOffer(offer, currency);
+        });
+      });
+      return;
+    }
     tradeReads({t: 'market.listar', tipo: 'pokemon', pagina: 0, moeda: currency,
-      ordem: Math.floor(cycle / currencies.length) % 2 ? 'menor_preco' : 'recentes'}, packet => {
+      ordem: Math.floor(cycle / currencies.length / (itemCatalogById.size ? 2 : 1)) % 2 ? 'menor_preco' : 'recentes'}, packet => {
       if (!Array.isArray(packet.linhas)) return;
       const offer = packet.linhas.filter(line => tradeMarketOffer(line, currency) && line.preco <= cap)
         .map(line => ({...line, ficha: tradeFicha(line)})).find(line => line.ficha.speciesId && clean(line.ficha.nome) && scoreOf(line.ficha) != null && positiveInteger(line.ficha.potencia)
@@ -277,26 +409,47 @@
         && !line.ficha.desmoralizado
         && (tradeSeen.get(line.id) ?? 0) < Date.now() - 600_000);
       if (!offer) return;
-      tradeSeen.set(offer.id, Date.now());
-      if (tradeSeen.size > 100) tradeSeen.delete(tradeSeen.keys().next().value);
+      rememberTradeCandidate(offer.id);
       checkTradeOffer(offer, currency);
     });
   }
 
+  function rememberTradeCandidate(key) {
+    tradeSeen.set(key, Date.now());
+    if (tradeSeen.size > 100) tradeSeen.delete(tradeSeen.keys().next().value);
+  }
+
   function reconcileTradeListings() {
     if (!trade) return;
+    const listed = trade.orders.find(entry => entry.phase === 'listed');
+    if (listed) {
+      const mine = assistantListings?.items.find(line => line.id === listed.listingId && line.currency === listed.currency);
+      if (!mine) return;
+      if (mine.price !== listed.ask || listed.proposedPrice === mine.price) {
+        sameTradeOrder(listed, {ask: mine.price, proposedPrice: undefined});
+      }
+      if (!trade.enabled || tradeRequest || marketListingRequest || Date.now() < Math.max(listed.nextReviewAt ?? 0,
+        mine.editableAt ?? 0, marketLock('edit:' + mine.id))) return;
+      if (!sameTradeOrder(listed, {nextReviewAt: Date.now() + 5 * 60_000})) return;
+      const ficha = listed.pokemonId ? assistantListedPokemon.get(listed.pokemonId) : undefined;
+      if (listed.pokemonId && !ficha) return;
+      checkTradeOffer({tipo: ficha ? 'pokemon' : 'item', ficha, itemId: listed.itemId,
+        id: mine.id, preco: mine.price}, listed.currency, listed);
+      return;
+    }
     const order = trade.orders.find(entry => entry.phase === 'listing' || entry.phase === 'owned');
-    const listing = order && assistantListings?.items.find(line => line.pokemonId === order.pokemonId
+    const listing = order && assistantListings?.items.find(line => (order.pokemonId ? line.pokemonId === order.pokemonId
+      : order.phase === 'listing' && line.itemId === order.itemId && !order.existing?.includes(line.id))
       && line.price === order.ask && line.currency === order.currency);
-    if (listing && sameTradeOrder(order, {phase: 'listed', listingId: listing.id, expires: listing.expires})) {
+    if (listing && sameTradeOrder(order, {phase: 'listed', listingId: listing.id, expires: listing.expires, nextReviewAt: Math.max(listing.editableAt ?? 0, Date.now() + marketWait)})) {
       tradeStatus = undefined;
       scheduleTrade(24_000);
     }
   }
 
   function confirmTradePurchase(id, pokemonId) {
-    const order = trade?.orders.find(entry => entry.phase === 'buying' && (id === entry.id || pokemonId === entry.pokemonId));
-    if (order && sameTradeOrder(order, {phase: 'owned'})) {
+    const order = trade?.orders.find(entry => entry.phase === 'buying' && (id === entry.id || (pokemonId && pokemonId === entry.pokemonId)));
+    if (order && sameTradeOrder(order, {phase: 'owned', readyAt: Date.now() + marketWait})) {
       tradeStatus = undefined;
       scheduleTrade(1500);
     }
@@ -304,7 +457,7 @@
 
   function confirmTradeSale(id, pokemonId, net) {
     const order = trade?.orders.find(entry => entry.phase === 'listed'
-      && ((id && id === entry.listingId) || pokemonId === entry.pokemonId));
+      && ((id && id === entry.listingId) || (pokemonId && pokemonId === entry.pokemonId)));
     if (order && sameTradeOrder(order, {phase: 'sold', net: positiveInteger(net)})) {
       tradeStatus = undefined;
       scheduleTrade(24_000);
@@ -321,7 +474,7 @@
   function tradeCommand(command) {
     if (!trade) return;
     if (command.action === 'tradeStop') {
-      tradeRequest = undefined;
+      heldOffer = tradeRequest = undefined;
       if (saveTrade({...trade, enabled: false})) tradeStatus = undefined;
       scheduleTrade();
       return;
@@ -333,10 +486,9 @@
       tradeStatus = undefined;
       return;
     }
-    const {coinCap: coins, gemCap: gems, margin, exchange} = command;
-    if (!Number.isSafeInteger(coins) || coins < 0 || !Number.isSafeInteger(gems) || gems < 0 || (!coins && !gems)
-      || !Number.isSafeInteger(margin) || margin < 30 || margin > 10000 || (gems && !positiveInteger(exchange))) return;
-    if (saveTrade({...trade, coins, gems, margin, exchange, enabled: true})) {
+    const {margin, exchange} = command;
+    if (!Number.isSafeInteger(margin) || margin < 30 || margin > 10000 || (exchange != null && !positiveInteger(exchange))) return;
+    if (saveTrade({...trade, margin, exchange, enabled: true})) {
       tradeStatus = undefined;
       scheduleTrade();
     }
@@ -565,6 +717,9 @@
       if (['tradeStart', 'tradeStop', 'tradeResolve'].includes(command.action)) return tradeCommand(command);
       if (command.action === 'refresh') return refreshAssistantListings();
       if (!positiveInteger(command.id)) return;
+      if (command.action === 'edit' && Math.max(marketLock('edit:' + command.id),
+        assistantListings?.items.find(line => line.id === command.id)?.editableAt ?? 0) > Date.now()) return;
+      if (command.action === 'prepare' && marketLock((command.pokemon ? 'pokemon:' : 'item:') + command.id) > Date.now()) return;
       if (command.action === 'edit' || command.action === 'prepare') {
         if (!['gold', 'orb'].includes(command.currency) || !positiveInteger(command.price)) return;
       }
@@ -887,6 +1042,7 @@
     wallet = next;
     report('balances', {balances: wallet});
     syncRotomAccount(initial);
+    scheduleAssistant();
   }
 
   const formatUltra = new Intl.NumberFormat('pt-BR');
@@ -1386,6 +1542,13 @@
       const speciesId = pokemon ? positiveInteger(line.ficha?.speciesId) : undefined;
       const itemId = line.tipo === 'item' ? positiveInteger(line.itemId ?? line.ficha?.itemId) : undefined;
       const instanceId = !pokemon ? positiveInteger(line.casaId ?? line.bicicletaId) : undefined;
+      if (history === 'purchases' && timestamp + marketWait > Date.now()) lockMarket(assetKey({pokemonId, itemId}), timestamp + marketWait);
+      if (itemId && trade && history === 'purchases') {
+        const order = trade.orders.find(entry => entry.phase === 'buying' && entry.id === Number(id)
+          && entry.itemId === itemId && entry.cost === price && entry.currency === line.moeda);
+        if (order) confirmTradePurchase(order.id);
+      }
+      if (itemId && trade && history === 'sales') confirmTradeSale(Number(id), undefined, line.liquido);
       if (pokemonId && trade) {
         if (history === 'purchases' && trade.orders.some(order => order.phase === 'buying'
           && order.pokemonId === pokemonId && timestamp >= order.timestamp - 5000
@@ -1538,13 +1701,17 @@
     };
   }
 
-  function pokemonPortrait(pokemon, catalog) {
+  function portraitLook(pokemon, catalog) {
     const speciesId = Number(pokemon.speciesId);
     const species = catalog?.scoring.get(speciesId);
     const base = pokemon.looktype ?? species?.looktype;
     const dex = species?.dex ?? species?.dexNumber;
-    const look = number(pokemon.shiny
+    return number(pokemon.shiny
       ? pokemon.lookShiny ?? shinyLooksOutland?.[speciesId] ?? shinyLooks?.[dex] ?? shinyLooks?.[speciesId] ?? base : base);
+  }
+
+  function pokemonPortrait(pokemon, catalog) {
+    const look = portraitLook(pokemon, catalog);
     if (!look) return;
     if (!pokemonPortraits.has(look)) {
       if (pokemonPortraits.size >= 96) pokemonPortraits.delete(pokemonPortraits.keys().next().value);
@@ -1784,6 +1951,7 @@
     if (pokemonMarketQuery !== query) return;
     const profileOf = pokemon => {
       const profile = pokemonProfile(pokemon, catalog, combat);
+      profile.look = portraitLook(pokemon, catalog);
       if (potential && profile.potential == null) {
         try { profile.potential = scoreOf({nota: potential(pokemon)}); } catch {}
       }
@@ -1868,11 +2036,11 @@
     }
   }
 
-  async function sendPokemonPortraits(requestId, ids) {
+  async function sendPokemonPortraits(requestId, ids, byLook) {
     const socket = gameSocket;
     let catalog;
     const portraits = await Promise.all(ids.map(async id => {
-      const entry = ownedPokemon.get(id);
+      const entry = byLook ? {looktype: id} : ownedPokemon.get(id);
       if (!entry) return {id};
       let work = pokemonPortrait(entry);
       if (!work) {
@@ -1888,7 +2056,7 @@
   }
 
   Object.defineProperty(window, 'idleDeckPokemonMarket', {
-    value(requestId, pokemonId, cancel, portraitIds, itemId) {
+    value(requestId, pokemonId, cancel, portraitIds, itemId, byLook) {
       if (cancel) {
         if (pokemonMarketQuery?.requestId === requestId) {
           clearTimeout(pokemonMarketQuery.timeout);
@@ -1902,7 +2070,7 @@
       }
       if (!pokemonMarketReady || !trainer || gameSocket?.readyState !== WebSocket.OPEN) return false;
       if (Array.isArray(portraitIds)) {
-        void sendPokemonPortraits(requestId, portraitIds);
+        void sendPokemonPortraits(requestId, portraitIds, byLook);
         return true;
       }
       clearTimeout(pokemonMarketQuery?.timeout);
@@ -2075,7 +2243,9 @@
       pokemonMarketQuery = undefined;
       marketQuoteQuery = undefined;
       assistantTrainerId = positiveInteger(state?.id);
-      tradeRequest = tradeStatus = undefined;
+      tradeRequest = tradeStatus = tradePreview = tradeExchange = heldOffer = undefined;
+      tradeCycle = 0;
+      marketChanges.clear();
       tradeProtection = state?.tfa?.pedir;
       tradeSeen.clear();
       trade = undefined;
@@ -2138,11 +2308,19 @@
       report('catch', {running: document.documentElement.hasAttribute('data-idledeck-catching')});
       if (ultraRequested) setTimeout(activateUltra, 0);
     } else if (kind === 'market') {
+      if (packet.aba === 'itens' && packet.medias) {
+        const ratios = Object.values(packet.medias).filter(pair => pair?.gold?.unidades >= 3 && pair.orb?.unidades >= 3)
+          .map(pair => Math.floor(pair.gold.media / pair.orb.media)).filter(positiveInteger).sort((a, b) => a - b);
+        tradeExchange = ratios.length >= 3 ? ratios[Math.floor((ratios.length - 1) / 4)] : undefined;
+      }
       if (tradeRequest?.aba === packet.aba && tradeRequest.expires > Date.now() &&
-        (packet.seq === tradeRequest.seq || (packet.aba === 'vitrine' && packet.seq == null))) {
+        (packet.seq === tradeRequest.seq || (packet.seq == null && (['vitrine', 'itens'].includes(packet.aba)
+          || (packet.aba === 'item' && packet.itemId === tradeRequest.itemId && packet.moeda === tradeRequest.currency))))) {
         const {receive: reply} = tradeRequest;
         tradeRequest = undefined;
         if (packet.seq != null) event.stopImmediatePropagation();
+        if (packet.aba === 'item') packet = {...packet, linhas: packet.linhas?.map(line => ({
+          tipo: 'item', itemId: packet.itemId, moeda: packet.moeda, ...line}))};
         if (trade?.enabled) reply(packet);
         if (packet.seq != null) return;
       }
@@ -2168,7 +2346,8 @@
             if (pokemonId) assistantListedPokemon.set(pokemonId, {...ficha, id: pokemonId, nome: name});
             return [{id, itemId, pokemonId, name, shiny: Boolean(ficha.shiny), level: number(ficha.level),
               remaining: positiveInteger(line.qtd) ?? 1, price: positiveInteger(line.preco),
-              currency: line.moeda, expires: positiveInteger(line.expiraEm), icon: assistantItemIcon(itemId)}];
+              currency: line.moeda, editableAt: Math.max(line.editavelEm ? line.editavelEm + serverOffset : 0, marketLock('edit:' + id)),
+              expires: positiveInteger(line.expiraEm), icon: assistantItemIcon(itemId)}];
           })};
         reconcileTradeListings();
         scheduleAssistant();
@@ -2180,7 +2359,7 @@
     } else if (kind === 'estado') {
       updateMarketInventory(packet.estado);
       if (Object.hasOwn(packet.estado ?? {}, 'tfa')) tradeProtection = packet.estado.tfa?.pedir;
-      assistantTrainerId = positiveInteger(packet.estado?.id) ?? assistantTrainerId;
+
       identify(packet.estado?.nick ?? trainer?.name, packet.estado?.level ?? trainer?.level);
 
       updateMarketFee(packet.estado);
@@ -2219,7 +2398,7 @@
     } else {
       for (const item of packet.ev ?? []) {
         if (item.k === 'tfaPedir' && trade?.enabled && ['compra', 'anuncio'].includes(item.acao)
-          && trade.orders.some(entry => ['buying', 'listing'].includes(entry.phase))) {
+          && trade.orders.some(entry => ['buying', 'listing'].includes(entry.phase) || (entry.phase === 'listed' && entry.proposedPrice))) {
           tradeProtection = {...tradeProtection, [item.acao]: true};
           const order = trade.orders.find(entry => entry.phase === 'listing');
           stopTradeForSecurity(item.acao === 'anuncio' ? order : undefined);
@@ -2229,6 +2408,16 @@
         } else if (item.k === 'diaSazonal' && item.fim != null) {
           publishSeasonalDay({diaSazonal: item});
         } else if (['marketCriado', 'marketCancelado', 'marketEditado', 'marketEstendido', 'marketExpirou', 'marketDevolvido'].includes(item.k)) {
+          const pending = marketChanges.get(item.k);
+          marketChanges.delete(item.k);
+          const listingId = positiveInteger(item.id) ?? (pending?.expires > Date.now() ? pending.id : undefined);
+          if (item.k === 'marketEditado' && listingId) lockMarket('edit:' + listingId, Date.now() + marketWait);
+          if (item.k === 'marketCancelado' || item.k === 'marketDevolvido') {
+            const order = trade?.orders.find(entry => entry.phase === 'listed' && entry.listingId === listingId);
+            const key = assetKey(item) ?? assetKey(order) ?? (pending?.id === listingId && pending ? assetKey(pending.asset) : undefined) ?? assetKey(assistantListings?.items.find(line => line.id === listingId));
+            lockMarket(key, Date.now() + marketWait);
+            if (order) { sameTradeOrder(order, {phase: 'owned', readyAt: Date.now() + marketWait}); scheduleTrade(); }
+          }
           refreshAssistantListings();
         } else if (item.k === 'mktSorteio' && item.fase === 'fim' && item.perdeu === true) {
           const order = trade?.orders.find(entry => entry.phase === 'buying' && entry.id === positiveInteger(item.id));
@@ -2246,6 +2435,7 @@
           requestMarketHistory('sales');
           refreshAssistantListings();
         } else if (item.k === 'marketComprado' || item.k === 'marketCompradoLote') {
+          lockMarket(assetKey(item), Date.now() + marketWait);
           if (item.k === 'marketComprado') confirmTradePurchase(positiveInteger(item.id), positiveInteger(item.pokemonId));
           if (trainer && (item.k === 'marketComprado' || positiveInteger(item.qtd))) {
             recordConfirmedPurchase(item);
@@ -2294,8 +2484,16 @@
         outgoingPurchases.clear();
         window.__activeGameWs = socket;
         socket.send = data => {
-          if (socket === gameSocket && typeof data === 'string' && /^\s*\{\s*"t"\s*:\s*"market\.comprar"/.test(data)) {
-            try { rememberPurchase(JSON.parse(data)); } catch {}
+          if (socket === gameSocket && typeof data === 'string' && /^\s*\{\s*"t"\s*:\s*"market\.(?:comprar|editar|cancelar)"/.test(data)) {
+            try {
+              const action = JSON.parse(data);
+              if (action.t === 'market.comprar') rememberPurchase(action);
+              else {
+                const kind = action.t === 'market.editar' ? 'marketEditado' : 'marketCancelado';
+                marketChanges.set(kind, {id: action.id, asset: assistantListings?.items.find(line => line.id === action.id),
+                  expires: Date.now() + 30_000});
+              }
+            } catch {}
           }
           return send(data);
         };

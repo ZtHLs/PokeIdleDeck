@@ -85,7 +85,7 @@ h2 { margin: 0; font-size: 23px; letter-spacing: -.025em; }
 .market-neutral { color: var(--muted); }
 
 .market-item-label { display: flex; align-items: center; gap: 6px; }
-.market-item-label img { width: 22px; height: 22px; flex: none; object-fit: contain; image-rendering: pixelated; }
+.market-item-label :is(img, canvas) { width: 22px; height: 22px; flex: none; object-fit: contain; image-rendering: pixelated; }
 .market-item-note { color: var(--muted); }
 .market-pokemon-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .market-pokemon-picker input, .pokemon-market-sales-filters input { padding: 5px 9px; font: inherit; color: inherit; background: #192438; border: 1px solid var(--border); border-radius: 7px; }
@@ -144,7 +144,7 @@ button.market-item-label:hover { color: var(--green); }
 #activity-notifications::backdrop { background: #090d17b8; }
 #activity-notifications fieldset { display: grid; gap: 10px; margin: 8px 0 0; border: 0; padding: 6px; }
 .assistant-asset { display: inline-flex; align-items: center; gap: 8px; }
-.assistant-asset img { object-fit: contain; image-rendering: pixelated; }
+.assistant-asset :is(img, canvas) { width: 32px; height: 32px; object-fit: contain; image-rendering: pixelated; }
 #assistant-listings { padding-left: 0; list-style: none; display: grid; gap: 8px; }
 #assistant-listings li { border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
 #assistant-listings li .assistant-controls { margin-top: 6px; }
@@ -259,3 +259,5 @@ input[type="checkbox"] { accent-color: var(--accent); }
 #assistant-trade-error:empty { display: none; }
 
 .log-list > li, #journal > li { content-visibility: auto; contain-intrinsic-size: auto 58px; }
+
+.comparable-sprite { object-fit: contain; image-rendering: pixelated; vertical-align: middle; margin-inline-end: 6px; }

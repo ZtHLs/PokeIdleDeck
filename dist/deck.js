@@ -1,3 +1,20 @@
+document.addEventListener('load', event => {
+  const img = event.target;
+  if (!(img instanceof HTMLImageElement) || !/^https:\/\/pokeidle\.io\/(?:assets|img)\//.test(img.currentSrc)
+    || !/\.(?:gif|webp|apng|png)(?:[?#]|$)/i.test(img.currentSrc) || !img.isConnected) return;
+  const frame = document.createElement('canvas');
+  const scale = Math.min(1, 56 / Math.max(img.naturalWidth, img.naturalHeight));
+  frame.width = Math.max(1, Math.round(img.naturalWidth * scale));
+  frame.height = Math.max(1, Math.round(img.naturalHeight * scale));
+  frame.className = img.className;
+  frame.setAttribute('aria-hidden', 'true');
+  const context = frame.getContext('2d');
+  if (!context) return;
+  context.imageSmoothingEnabled = false;
+  context.drawImage(img, 0, 0, frame.width, frame.height);
+  img.replaceWith(frame);
+}, true);
+
 'use strict';
 
 const {core: {invoke}, event: events} = window.__TAURI__;
