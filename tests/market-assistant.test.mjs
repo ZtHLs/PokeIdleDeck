@@ -91,3 +91,14 @@ test('poderes PvP e PvE afetam o ajuste e a similaridade de Pokémon', () => {
     assert.ok(adjusted.rows[0].weight < identical.rows[0].weight);
   }
 });
+
+test('o veredito usa nota, IV e nível mesmo com raridade e poderes diferentes', () => {
+  const profile = {level: 200, score: 5, iv: 165, speciesId: 16, power: 3, rarity: 'common', pvpPower: 9000};
+  const row = {...profile, rarity: 'rare', power: 5, pvpPower: 99999, price: 2000, time: now, currency: 'orb'};
+  const compare = overrides => estimatePokemonPrice(profile, [{...row, ...overrides}], 'orb', {now}).rows[0].comparison;
+  assert.equal(compare({}), 'Semelhante');
+  assert.equal(compare({iv: 160}), 'Seu Pokémon é superior');
+  assert.equal(compare({level: 201}), 'Seu Pokémon é inferior');
+  assert.equal(compare({score: 4.9, iv: 170}), 'Atributos mistos');
+  assert.match(compare({iv: undefined}), /indisponível/);
+});

@@ -19,9 +19,9 @@ use tauri::{
 };
 
 const GAME: &str = "https://pokeidle.io/app";
-const STANDARD_FLAGS: &str = "--mute-audio --disable-audio-output --disable-background-timer-throttling";
+const STANDARD_FLAGS: &str = "--mute-audio --disable-audio-output --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows";
 const ROTOM_FLAGS: &str = "--mute-audio --disable-audio-output --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows";
-const BACKGROUND: &str = concat!("const IDLEDECK_ULTRA_CSS = `", include_str!("ultra.css"), "`;\n", include_str!("background.js"));
+const BACKGROUND: &str = concat!("const IDLEDECK_ULTRA_CSS = `", include_str!("ultra.css"), "`;\n", include_str!("../../dist/market-pricing-model.js"), "\n", include_str!("background.js"));
 const HEADER: f64 = 154.0;
 const COMPACT_HEADER: f64 = 206.0;
 const COMPACT_WIDTH: f64 = 660.0;
@@ -295,7 +295,7 @@ async fn request_market_quotes(webview: Webview, app: AppHandle, index: usize, r
 }
 
 #[tauri::command]
-async fn request_pokemon_market(webview: Webview, app: AppHandle, index: usize, request_id: u32, pokemon_id: Option<u32>, cancel: bool, portrait_ids: Option<Vec<u32>>, item_id: Option<u32>) -> Result<(), String> {
+async fn request_pokemon_market(webview: Webview, app: AppHandle, index: usize, request_id: u32, pokemon_id: Option<u32>, cancel: bool, portrait_ids: Option<Vec<u32>>, item_id: Option<u32>, by_look: Option<bool>) -> Result<(), String> {
     require_dashboard(&webview)?;
     validate_index(index)?;
     if portrait_ids.as_ref().is_some_and(|ids| ids.len() > 8) {
@@ -307,9 +307,10 @@ async fn request_pokemon_market(webview: Webview, app: AppHandle, index: usize, 
         return Err("Abra o PokéIdle na conta selecionada.".into());
     }
     let pokemon_id = serde_json::json!(pokemon_id);
+    let by_look = by_look.unwrap_or(false);
     let portrait_ids = serde_json::json!(portrait_ids);
     let item_id = serde_json::json!(item_id);
-    let script = format!("window.idleDeckPokemonMarket?.({request_id}, {pokemon_id}, {cancel}, {portrait_ids}, {item_id}) ?? false");
+    let script = format!("window.idleDeckPokemonMarket?.({request_id}, {pokemon_id}, {cancel}, {portrait_ids}, {item_id}, {by_look}) ?? false");
     if cancel { return view.eval(script).map_err(message); }
     view.eval_with_callback(script, move |value| {
         if value != "true" {
@@ -355,6 +356,14 @@ struct AssistantMarketAction {
     gem_cap: Option<u64>,
     margin: Option<u32>,
     exchange: Option<u64>,
+    pokemon_margin: Option<u32>,
+    item_margin: Option<u32>,
+    minimum_score: Option<f64>,
+    pokemon_names: Option<Vec<String>>,
+    market_pokemon: Option<bool>,
+    market_items: Option<Vec<u64>>,
+    collection: Option<Vec<u64>>,
+    receipts: Option<Vec<String>>,
 }
 
 #[tauri::command]

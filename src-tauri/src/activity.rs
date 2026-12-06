@@ -183,11 +183,15 @@ impl Entry {
 #[serde(rename_all = "snake_case")]
 enum Currency { Coins, Gems }
 
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 struct Transaction {
     id: Option<String>,
     item: String,
     level: Option<u32>,
+    score: Option<f64>,
+    look: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    icon: Option<String>,
     pokemon_id: Option<u32>,
     species_id: Option<u32>,
     item_id: Option<u32>,
@@ -200,7 +204,7 @@ struct Transaction {
     timestamp: u64,
 }
 
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 pub struct MarketEntry {
     trainer: String,
     #[serde(flatten)]
@@ -309,7 +313,7 @@ enum Report {
     GlobalEvent { event: Option<GlobalEvent> },
     SeasonalDay { day: Option<SeasonalDay> },
     ActivePokemon { pokemon: Option<ActivePokemon> },
-    MarketHistory { history: MarketHistory, trainer: String, rows: Vec<Transaction> },
+    MarketHistory { history: MarketHistory, trainer: String, rows: Vec<Transaction>, #[serde(default)] enriched: bool },
     Event {
         event: EventKind, pokemon: Option<String>, level: Option<u32>, visual: Option<String>,
         hunt: Option<String>, map: Option<String>, score: Option<f64>,
@@ -542,7 +546,7 @@ fn report(app: &AppHandle, account: usize, report: Report) {
             drop(deck);
             super::activity_toast::enqueue(app, toast);
         }
-        Report::MarketHistory { history, trainer, rows } => {
+        Report::MarketHistory { history, trainer, rows, enriched } => {
             if deck.trainers[account].as_ref().map(|player| player.name.as_str()) != Some(trainer.as_str()) { return; }
             let now = super::system_log::now();
             let mut assistant_rows = Vec::new();
@@ -555,6 +559,9 @@ fn report(app: &AppHandle, account: usize, report: Report) {
                 if transaction.price == 0 || transaction.price > 9_007_199_254_740_991 || transaction.timestamp == 0
                     || transaction.timestamp > now + 300_000 || transaction.item.trim().is_empty()
                     || transaction.item.len() > 384 || transaction.id.as_ref().is_some_and(|id| id.len() > 128) { continue; }
+                transaction.score = transaction.score.filter(|score| (0.0..=10.0).contains(score));
+                transaction.look = transaction.look.filter(|look| *look > 0);
+                transaction.icon = transaction.icon.and_then(journal_visual);
                 let provisional = transaction.id.as_deref().is_some_and(|id| id.starts_with("offer:"));
                 let matching = |prior: &Transaction| {
                     prior.timestamp.abs_diff(transaction.timestamp) <= 30_000
@@ -580,8 +587,23 @@ fn report(app: &AppHandle, account: usize, report: Report) {
                         && entry.transaction.item == transaction.item && entry.transaction.price == transaction.price
                         && entry.transaction.currency == transaction.currency,
                 }).or(resolved);
+                if enriched {
+                    let Some(index) = existing else { continue; };
+                    let previous = &mut entries[index].transaction;
+                    let score = previous.score.or(transaction.score);
+                    let look = previous.look.or(transaction.look);
+                    changed |= score != previous.score || look != previous.look;
+                    previous.score = score;
+                    previous.look = look;
+                    continue;
+                }
                 if let Some(index) = existing {
                     let previous = &entries[index].transaction;
+                    transaction.level = transaction.level.or(previous.level);
+                    transaction.score = transaction.score.or(previous.score);
+                    transaction.look = transaction.look.or(previous.look);
+                    transaction.icon = transaction.icon.or_else(|| previous.icon.clone());
+                    transaction.shiny |= previous.shiny;
                     transaction.pokemon_id = transaction.pokemon_id.or(previous.pokemon_id);
                     transaction.species_id = transaction.species_id.or(previous.species_id);
                     transaction.item_id = transaction.item_id.or(previous.item_id);

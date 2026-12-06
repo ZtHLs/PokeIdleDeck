@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/build-windows.yml'
+      - 'build.bat'
       - 'dist/**'
       - 'src-tauri/**'
 
@@ -13,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-windows-{
+  group: build-windows-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
