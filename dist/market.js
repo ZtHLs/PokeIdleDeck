@@ -8,24 +8,8 @@ const percent = new Intl.NumberFormat('pt-BR', {style: 'percent', maximumFractio
 const clock = new Intl.DateTimeFormat('pt-BR', {dateStyle: 'short', timeStyle: 'short'});
 const searchKey = value => value.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '');
 
-export function assessSale(quote, updated, now = Date.now(), sales) {
-  const neutral = {tone: 'neutral', target: null};
-  if (!quote && !sales?.length) return {...neutral, label: 'Sem cotação'};
-  if (!updated || now - updated > maxQuoteAgeMs) return {...neutral, label: 'Cotação antiga'};
-  const {lowest, average, volume} = quote ?? {};
-  const prices = sales?.map(sale => sale.unitPrice).filter(price => Number.isSafeInteger(price) && price > 0)
-    .sort((a, b) => a - b);
-  const sufficient = prices?.length >= 3;
-  const quantile = fraction => prices[Math.round((prices.length - 1) * fraction)];
-  const reference = sufficient ? quantile(0.5) : average;
-  if (!reference || (!sufficient && (volume ?? 0) < 7)) return {...neutral, label: 'Poucas vendas'};
-  const target = lowest ?? reference;
-  if (!lowest) return {...neutral, target, label: 'Sem anúncios ativos'};
-  const difference = (target - reference) / reference;
-  if (difference >= 0.1) return {tone: 'sell', target, difference, label: 'Mercado na alta'};
-  if (difference <= -0.1) return {tone: 'wait', target, difference, label: 'Mercado na baixa'};
-  return {...neutral, target, difference, label: 'Dentro da faixa habitual'};
-}
+const {assessSale} = globalThis.IdleDeckMarketPricing;
+export {assessSale};
 
 export function createMarketPanel(get, invoke, events, purchasesForAccount, loadAssistant) {
   const account = get('market-account');

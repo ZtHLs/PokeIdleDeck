@@ -19,9 +19,9 @@ use tauri::{
 };
 
 const GAME: &str = "https://pokeidle.io/app";
-const STANDARD_FLAGS: &str = "--mute-audio --disable-audio-output --disable-background-timer-throttling";
+const STANDARD_FLAGS: &str = "--mute-audio --disable-audio-output --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows";
 const ROTOM_FLAGS: &str = "--mute-audio --disable-audio-output --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows";
-const BACKGROUND: &str = concat!("const IDLEDECK_ULTRA_CSS = `", include_str!("ultra.css"), "`;\n", include_str!("background.js"));
+const BACKGROUND: &str = concat!("const IDLEDECK_ULTRA_CSS = `", include_str!("ultra.css"), "`;\n", include_str!("../../dist/market-pricing-model.js"), "\n", include_str!("background.js"));
 const HEADER: f64 = 154.0;
 const COMPACT_HEADER: f64 = 206.0;
 const COMPACT_WIDTH: f64 = 660.0;
@@ -356,6 +356,14 @@ struct AssistantMarketAction {
     gem_cap: Option<u64>,
     margin: Option<u32>,
     exchange: Option<u64>,
+    pokemon_margin: Option<u32>,
+    item_margin: Option<u32>,
+    minimum_score: Option<f64>,
+    pokemon_names: Option<Vec<String>>,
+    market_pokemon: Option<bool>,
+    market_items: Option<Vec<u64>>,
+    collection: Option<Vec<u64>>,
+    receipts: Option<Vec<String>>,
 }
 
 #[tauri::command]

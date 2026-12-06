@@ -541,6 +541,43 @@ function renderJournal() {
   journal.append(fragment);
 }
 
+const historyPortraits = new Map();
+let historyPortraitRequest;
+let historyPortraitSequence = 4_000_000;
+
+function finishHistoryPortraits(task, portraits = []) {
+  if (historyPortraitRequest !== task) return;
+  clearTimeout(task.timeout);
+  historyPortraitRequest = undefined;
+  for (const id of task.ids) {
+    const source = portraits.find(portrait => portrait.id === id)?.portrait;
+    const icon = typeof source === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(source) ? source : undefined;
+    if (historyPortraits.size >= 1024 && !historyPortraits.has(id)) {
+      historyPortraits.delete(historyPortraits.keys().next().value);
+    }
+    historyPortraits.set(id, {icon, retryAt: Date.now() + 60_000});
+  }
+  renderMarketHistory('sales');
+  renderMarketHistory('purchases');
+}
+
+function loadHistoryPortraits(entries) {
+  if (historyPortraitRequest) return;
+  const index = current.active.findIndex((active, slot) => active && current.trainers[slot]);
+  if (index < 0) return;
+  const ids = [...new Set(entries.map(item => item.look).filter(look => Number.isInteger(look) && look > 0))]
+    .filter(id => {
+      const cached = historyPortraits.get(id);
+      return !cached?.icon && Date.now() >= (cached?.retryAt ?? 0);
+    }).slice(0, 8);
+  if (!ids.length) return;
+  const task = {id: ++historyPortraitSequence, index, ids};
+  historyPortraitRequest = task;
+  task.timeout = setTimeout(() => finishHistoryPortraits(task), 6500);
+  void invoke('request_pokemon_market', {index, requestId: task.id, cancel: false, portraitIds: ids, byLook: true})
+    .catch(() => finishHistoryPortraits(task));
+}
+
 function renderMarketHistory(history) {
   if (document.hidden || current.in_tray || logs.hidden || get(`${history}-log`).hidden) return;
   const filter = get(`${history}-filter`);
@@ -556,7 +593,23 @@ function renderMarketHistory(history) {
     const heading = document.createElement('div');
     heading.className = 'journal-entry';
     const title = document.createElement('strong');
-    title.textContent = [item.shiny && 'Shiny', item.item, item.level == null ? '' : 'NV ' + item.level.toLocaleString('pt-BR')].filter(Boolean).join(' · ');
+    title.className = 'journal-encounter';
+    const itemIcon = item.icon ?? current.sessions[item.account]?.assistant?.targets?.find(target => target.id === item.item_id)?.icon;
+    const icon = historyPortraits.get(item.look)?.icon ?? (typeof itemIcon === 'string' && /^\/(?:assets|img)\//.test(itemIcon)
+      ? 'https://pokeidle.io' + itemIcon : undefined);
+    if (icon) {
+      const image = document.createElement('img');
+      image.src = icon;
+      image.alt = '';
+      image.loading = 'lazy';
+      image.decoding = 'async';
+      image.addEventListener('error', () => image.remove(), {once: true});
+      title.append(image);
+    }
+    const score = Number.isFinite(item.score) ? 'Nota ' + item.score.toLocaleString('pt-BR', {maximumFractionDigits: 3})
+      : item.pokemon_id || item.species_id || item.look ? 'Nota —' : '';
+    title.append([item.shiny && 'Shiny', item.item, item.level == null ? '' : 'NV ' + item.level.toLocaleString('pt-BR'), score]
+      .filter(Boolean).join(' · '));
     const when = new Date(item.timestamp);
     const timestamp = document.createElement('time');
     timestamp.dateTime = when.toISOString();
@@ -575,6 +628,7 @@ function renderMarketHistory(history) {
     rows.push(empty);
   }
   get(`${history}-history`).replaceChildren(...rows);
+  loadHistoryPortraits(entries);
 }
 
 function render() {
@@ -807,6 +861,10 @@ events.listen('deck-market-history', ({payload: [history, index, entries]}) => {
   current[history][index] = entries;
   if (history === 'purchases') marketPanel?.refreshPurchases(index);
   scheduleLogRender();
+});
+events.listen('deck-pokemon-market', ({payload: [index, reply]}) => {
+  const task = historyPortraitRequest;
+  if (task?.id === reply.requestId && task.index === index) finishHistoryPortraits(task, reply.portraits);
 });
 function applySystemUpdate([index, connection, entry, generation]) {
   if (!current || generation !== current.system_log_generation) return;

@@ -89,10 +89,11 @@
     <section id="market-assistant" aria-label="Assistente" hidden>
       <p id="assistant-status" role="status"></p>
       <nav class="assistant-tabs" aria-label="Assistente de mercado">
-        <button type="button" data-assistant-tab="radar" aria-pressed="true">Revenda automática</button>
-        <button type="button" data-assistant-tab="pricing" aria-pressed="false">Precificar</button>
+        <button type="button" data-assistant-tab="radar" aria-pressed="true">Compra e venda automática</button>
+        <button type="button" data-assistant-tab="tracking" aria-pressed="false">Acompanhar preços</button>
         <button type="button" data-assistant-tab="listings" aria-pressed="false">Meus anúncios</button>
         <button type="button" data-assistant-tab="operations" aria-pressed="false">Operações</button>
+        <button type="button" data-assistant-tab="snipe" aria-pressed="false">Snipe</button>
       </nav>
       <section data-assistant-panel="radar" class="assistant-radar">
         <div class="page-heading">
@@ -102,19 +103,38 @@
             <p id="assistant-trade-status" role="status"></p>
           </div>
           <button type="button" id="assistant-trade-config">Configurar</button>
+          <button type="button" id="assistant-trade-operations">Ver operações</button>
           <button type="button" id="assistant-trade-stop" hidden>Pausar revenda</button>
         </div>
-        <p>Compara vendas recentes e ofertas da vitrine. Compra, anuncia e ajusta o preço com o Rotom desligado. Aguarda 30 minutos após compras, retiradas e edições.</p>
+        <p>O jogo confirma o resultado das compras em sorteio. O Assistente aguarda a liberação de compra, revenda e edição.</p>
       </section>
       <dialog id="assistant-trade-dialog" aria-labelledby="assistant-trade-title">
         <form id="assistant-trade-form">
           <h3 id="assistant-trade-title">Configurar revenda automática</h3>
-          <p>O Assistente pode usar até 75% dos Coins e 75% das Gemas desta conta, incluindo a diária em Coins quando aplicável.</p>
+          <p>As compras automáticas em aberto comprometem até 25% do saldo de referência em cada moeda, contando a diária em Coins quando aplicável.</p>
           <div class="assistant-fields">
-            <label>Retorno líquido mínimo (%) <input name="margin" type="number" min="30" max="10000" value="30" step="1" required></label>
-            <label>Coins por Gema (opcional) <input name="exchange" type="number" min="1" max="9007199254740991" step="1"></label>
+            <label>Retorno líquido de Pokémon (%) <input name="pokemonMargin" type="number" min="0" max="10000" value="23" step="1" required></label>
+            <label>Retorno líquido de itens (%) <input name="itemMargin" type="number" min="0" max="10000" value="32" step="1" required></label>
+            <label>Teto por compra em Coins <input name="coinCap" type="number" min="1" max="9007199254740991" step="1"></label>
+            <label>Teto por compra em Gemas <input name="gemCap" type="number" min="1" max="9007199254740991" step="1"></label>
+            <label>Coins equivalentes a uma Gema (opcional) <input name="exchange" type="number" min="1" max="9007199254740991" step="1"></label>
           </div>
-          <p>Para Pokémon em Gemas, a diária em Coins usa o câmbio informado ou uma estimativa das vendas nas duas moedas. Sem referência, o Assistente aguarda.</p>
+          <p>Compras em Gemas são revendidas em Gemas. Compras em Coins podem ser revendidas nas duas moedas. O câmbio compara o lucro após taxas e diárias. Em branco, o Assistente estima a taxa pelas vendas recentes.</p>
+          <div class="assistant-trade-sources">
+            <fieldset>
+              <legend>Comprar na vitrine</legend>
+              <label class="assistant-trade-checkbox"><input type="checkbox" name="marketPokemon"> Pokémon da vitrine</label>
+              <label>Espécies (separadas por vírgulas) <input name="pokemonNames" type="text" maxlength="1000" placeholder="Todas as espécies"></label>
+              <label>Nota mínima para comprar Pokémon <input name="minimumScore" type="number" min="0" max="10" value="3.5" step="0.1" required></label>
+              <label>Itens da vitrine <select name="marketItems" multiple size="5"></select></label>
+            </fieldset>
+            <fieldset>
+              <legend>Revender ativos da conta</legend>
+              <label>Pokémon da coleção <select name="collection" multiple size="5"></select></label>
+              <label>Compras anteriores <select name="receipts" multiple size="5"></select></label>
+            </fieldset>
+          </div>
+          <p><small>Use Ctrl ou Shift para selecionar vários. Depois de salvar, veja a avaliação das seleções em Operações.</small></p>
           <div class="assistant-controls">
             <button type="submit">Salvar e ativar</button>
             <button type="button" id="assistant-trade-close">Cancelar</button>
@@ -122,19 +142,6 @@
           <p id="assistant-trade-error" role="status"></p>
         </form>
       </dialog>
-      <section data-assistant-panel="pricing" hidden>
-        <div class="assistant-controls">
-          <input id="assistant-search" type="search" aria-label="Buscar item ou Pokémon" placeholder="Buscar item ou Pokémon">
-          <select id="assistant-target" aria-label="Item ou Pokémon" disabled></select>
-          <button type="button" id="assistant-price" hidden>Consultar preço</button>
-          <button type="button" id="assistant-rule-open" hidden>Editar regra</button>
-        </div>
-        <div id="assistant-target-card" class="assistant-asset"></div>
-        <div id="assistant-rules" class="assistant-controls" aria-label="Alvos acompanhados"></div>
-        <p id="assistant-skipped"></p>
-        <p id="assistant-quote-detail" role="status"></p>
-        <p id="assistant-summary" role="status"></p>
-      </section>
       <dialog id="assistant-rule-dialog" aria-labelledby="assistant-rule-title">
         <h3 id="assistant-rule-title">Regra da operação</h3>
       <form id="assistant-rule" hidden aria-label="Regra do alvo">
@@ -146,9 +153,6 @@
         </select></label>
         <label>Retorno líquido mínimo (%) <input name="margin" type="number" min="0" max="10000" step="0.01" required></label>
         <label>Reserva pessoal <input name="reserve" type="number" min="0" max="4294967295" step="1" required></label>
-        <label>Custo de compra por unidade <input name="cost" type="number" min="1" max="9007199254740991" step="1"></label>
-        <label>Moeda do custo <select name="costCurrency"><option value="coins">Coins</option><option value="gems">Gemas</option></select></label>
-        <label>Dias no mercado <input name="days" type="number" min="1" max="30" value="1" required></label>
         <label>Coins por Gema (opcional) <input name="exchange" type="number" min="1" max="9007199254740991" step="1"></label>
         <button type="submit">Salvar regra</button>
       </form>
@@ -163,24 +167,87 @@
         <ul id="assistant-listings"></ul>
       </section>
       <section data-assistant-panel="operations" hidden>
-        <nav class="assistant-tabs" aria-label="Tipos de operação">
-          <button type="button" data-assistant-operation="auto" aria-pressed="true">Compras automáticas</button>
-          <button type="button" data-assistant-operation="manual" aria-pressed="false">Acompanhamento de itens</button>
-        </nav>
         <section id="assistant-auto-operations">
+          <h3>Compras e vendas automáticas</h3>
+          <div id="assistant-operation-activity" class="assistant-operation-activity" role="status"></div>
+          <p id="assistant-operation-targets"></p>
+          <p id="assistant-operation-totals"></p>
+          <nav class="assistant-tabs" aria-label="Ações das operações">
+            <button type="button" data-operation-tab="active" aria-pressed="true">Em andamento</button>
+            <button type="button" data-operation-tab="purchases" aria-pressed="false">Compras confirmadas</button>
+            <button type="button" data-operation-tab="sales" aria-pressed="false">Vendas confirmadas</button>
+            <button type="button" data-operation-tab="evaluations" aria-pressed="false">Avaliações</button>
+            <button type="button" data-operation-tab="closed" aria-pressed="false">Encerradas</button>
+          </nav>
           <ul id="assistant-trade-orders" class="log-list"></ul>
           <button type="button" id="assistant-trade-resolve" hidden>Encerrar acompanhamento</button>
         </section>
-        <section id="assistant-manual-operations" hidden>
-          <button type="button" id="assistant-toggle" disabled>Iniciar assistente</button>
-          <p id="assistant-metrics"></p>
-          <div class="market-table assistant-table">
+      </section>
+      <section data-assistant-panel="snipe" aria-label="Snipe" hidden>
+        <div class="page-heading">
+          <h3>Snipe de itens</h3>
+          <button type="button" id="assistant-snipe-toggle" disabled>Iniciar snipe</button>
+        </div>
+        <p id="assistant-snipe-status" role="status"></p>
+        <form id="assistant-snipe-rule" class="assistant-controls">
+          <label>Item <select name="target" required></select></label>
+          <label>Preço máx. por unidade em Coins <input name="coinCap" type="number" min="1" max="9007199254740991" step="1"></label>
+          <label>Preço máx. por unidade em Gemas <input name="gemCap" type="number" min="1" max="9007199254740991" step="1"></label>
+          <label>Quantidade a snipar <input name="quantity" type="number" min="1" max="4294967295" step="1" value="1" required></label>
+          <label><input name="unlimited" type="checkbox"> Ilimitada</label>
+          <button type="submit">Salvar regra de snipe</button>
+        </form>
+        <ul id="assistant-snipe-rules" class="log-list"></ul>
+        <div class="page-heading">
+          <h3>Log do snipe</h3>
+          <select id="assistant-snipe-filter" aria-label="Filtrar ações do snipe">
+            <option value="">Todas as ações</option>
+            <option value="attempt">Tentativas enviadas</option>
+            <option value="draw">Em sorteio</option>
+            <option value="confirmed">Compras confirmadas</option>
+            <option value="failed">Sem sucesso</option>
+            <option value="unverified">Sem confirmação</option>
+          </select>
+        </div>
+        <ul id="assistant-snipe-log" class="log-list"></ul>
+      </section>
+      <section data-assistant-panel="tracking" id="assistant-manual-operations" aria-label="Acompanhar preços" hidden>
+        <section aria-labelledby="assistant-watch-title">
+          <div class="page-heading">
+            <h3 id="assistant-watch-title">Oportunidades da vitrine</h3>
+            <select id="assistant-watch-action" aria-label="Filtrar ações do trader">
+              <option value="">Todas as ações</option>
+              <option value="bought">Compras confirmadas</option>
+              <option value="skipped">Não comprou</option>
+              <option value="waiting-price">Aguardando baixar o preço</option>
+              <option value="pending">Em andamento</option>
+            </select>
+          </div>
+          <p id="assistant-watch-status"></p>
+          <div class="market-table assistant-table" id="assistant-watch-table" hidden>
             <table>
-              <thead><tr><th>Lote</th><th>Compra confirmada</th><th>Piso unitário</th><th>Preço ideal</th><th>Proposta estimada</th><th>Estado</th></tr></thead>
-              <tbody id="assistant-operations"></tbody>
+              <thead><tr><th>Ativo</th><th>Nota</th><th>Nível</th><th>Preço</th><th>Decisão do trader</th><th>Histórico e revenda</th><th>Gasto estimado</th><th>Lucro líquido estimado</th></tr></thead>
+              <tbody id="assistant-watch"></tbody>
             </table>
           </div>
         </section>
+        <h3>Itens em acompanhamento</h3>
+        <div class="assistant-controls">
+          <input id="assistant-search" type="search" aria-label="Buscar item" placeholder="Buscar item">
+          <select id="assistant-target" aria-label="Item" disabled></select>
+          <button type="button" id="assistant-rule-open" hidden>Editar regra</button>
+          <button type="button" id="assistant-toggle" disabled>Iniciar assistente</button>
+        </div>
+        <div id="assistant-rules" class="assistant-controls" aria-label="Alvos acompanhados"></div>
+        <p id="assistant-skipped"></p>
+        <p id="assistant-summary" role="status"></p>
+        <p id="assistant-metrics"></p>
+        <div class="market-table assistant-table">
+          <table>
+            <thead><tr><th>Lote</th><th>Compra confirmada</th><th>Piso unitário</th><th>Preço ideal</th><th>Proposta estimada</th><th>Estado</th></tr></thead>
+            <tbody id="assistant-operations"></tbody>
+          </table>
+        </div>
       </section>
     </section>
     <section id="market-pokemon" aria-label="Precificar Pokémon" hidden>
@@ -199,6 +266,16 @@
           <h3 id="pokemon-market-comparables-title">Anúncios e vendas</h3>
           <button type="button" id="pokemon-market-close-comparables">Fechar</button>
         </div>
+        <section id="pokemon-market-reference" class="pokemon-market-card" aria-label="Seu Pokémon" hidden>
+          <img id="pokemon-market-reference-image" src="pokebola.png" width="48" height="48" alt="">
+          <div class="pokemon-market-reference-name"><small>Seu Pokémon</small><strong id="pokemon-market-reference-name"></strong></div>
+          <dl class="pokemon-market-reference-stats">
+            <div><dt>Nível</dt><dd id="pokemon-market-reference-level"></dd></div>
+            <div><dt>Nota</dt><dd id="pokemon-market-reference-score"></dd></div>
+            <div><dt>Poder PvP</dt><dd id="pokemon-market-reference-pvp"></dd></div>
+            <div><dt>Poder PvE</dt><dd id="pokemon-market-reference-pve"></dd></div>
+          </dl>
+        </section>
         <div class="market-modes" role="tablist" aria-label="Conteúdo do mercado">
           <button type="button" role="tab" id="pokemon-market-sales-tab" aria-controls="pokemon-market-sales-panel" aria-selected="true">Preços</button>
           <button type="button" role="tab" id="pokemon-market-roster-tab" aria-controls="pokemon-market-roster-panel" aria-selected="false" tabindex="-1">Equipe e Coleção</button>
@@ -230,7 +307,9 @@
                 <option value="30">Últimos 30 dias</option>
                 <option value="7">Últimos 7 dias</option>
               </select>
-              <input type="number" id="pokemon-market-sales-min-score" aria-label="Nota mínima das vendas comparáveis" placeholder="Nota mín." min="0" max="10" step="0.001">
+              <input type="number" id="pokemon-market-sales-min-score" aria-label="Nota mínima das vendas comparáveis" placeholder="Nota mín." min="3.5" value="3.5" max="10" step="0.001">
+              <input type="number" id="pokemon-market-min-coins" aria-label="Preço mínimo em Coins" placeholder="Mín. Coins" min="1" step="1">
+              <input type="number" id="pokemon-market-min-gems" aria-label="Preço mínimo em Gemas" placeholder="Mín. Gemas" min="1" step="1">
               <input type="number" id="pokemon-market-sales-min-level" aria-label="Nível mínimo das vendas comparáveis" placeholder="Nível mín." min="1" step="1">
             </div>
             <div class="market-table pokemon-market-table">

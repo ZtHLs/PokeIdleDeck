@@ -1,110 +1,102 @@
 # PokeIdleDECK
 
-**Quatro contas, um painel.** PokeIdleDECK é um aplicativo Windows para abrir o [PokéIdle](https://pokeidle.io/app) em até quatro sessões independentes. Cada conta tem seu próprio perfil, com login, cookies, armazenamento e preferências de extensões separados.
+PokeIdleDECK é um aplicativo para Windows que reúne até quatro sessões de PokéIdle. Cada treinador mantém seu próprio login, armazenamento do jogo e configuração de extensões. O Deck também reúne os registros das contas e oferece ferramentas para consultar, precificar e operar no Mercado da Comunidade. [Abrir PokéIdle](https://pokeidle.io/app)
 
-## Comece sua jornada
+## Primeiros passos
 
-1. Gere o `PokeIdleDECK.exe` com o [build.bat](./build.bat) seguindo os passos abaixo e abra o arquivo gerado.
-2. Em **Configurações**, escolha um espaço de 1 a 4 e marque as extensões que deseja usar. As opções são salvas automaticamente.
-3. Clique em **Abrir conta** no cabeçalho do cartão e entre no PokéIdle pelo próprio jogo. Use um espaço diferente para cada treinador.
-4. Use as quatro abas do topo para alternar entre as contas. Os nomes são identificados ao conectar. Em **Configurações**, os pontos verdes mostram as sessões que seguem abertas, e **Encerrar sessão** libera os recursos daquele perfil.
+1. Instale o Deck pelo GitHub ou gere o executável com o [build.bat](./build.bat).
+2. Abra **Configurações**, escolha um espaço de 1 a 4 e habilite as extensões desejadas para esse treinador.
+3. Clique em **Abrir conta** no cartão e faça login no próprio jogo. Use um espaço diferente para cada treinador.
+4. Alterne entre os treinadores nas abas superiores. Os pontos verdes indicam sessões abertas. Use **Encerrar sessão** para fechar uma conta ou **F5** para recarregar a página daquela conta.
 
-No DexHunt, a meta da sessão pode ser editada entre o total semanal confirmado mais um e o máximo alcançável nas hunts liberadas. Deixe o campo vazio para seguir sem limite.
+O aplicativo usa o WebView2 Runtime no Windows 10 ou 11 de 64 bits. Os dados do Deck ficam no perfil local do Windows. [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)
 
-A edição é para Windows 10 ou 11 de 64 bits com o [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Os dados das contas ficam no perfil local do aplicativo.
+### Sessões e extensões
 
-## Gerar ou instalar
+| Função | Como usar |
+| --- | --- |
+| **DexHunt** | Abra a conta e clique em **DexHunt**. Ajuste a meta da sessão dentro do intervalo permitido pelas hunts liberadas ou deixe o campo vazio para seguir sem limite. O painel abre em Ultra Economia. |
+| **PokeSniper** | Habilite a extensão no cartão da conta e use **PokeSniper** para abrir o cockpit. O Deck verifica a assinatura do pacote baixado da Chrome Web Store. |
+| **Modo Desempenho** | Compartilha os processos do WebView2 entre contas compatíveis e mantém perfis independentes. Para mudar o modo de uma conta existente, encerre a sessão e faça login no perfil escolhido na próxima abertura. |
+| **Medir consumo** | Mostra CPU, memória residente, RAM privada residente e GPU conforme os contadores disponíveis no Windows. As contas que compartilham um ambiente WebView2 aparecem no mesmo total. |
 
-### Instalar pelo build do GitHub
+Cada conta cria seu WebView ao ser aberta. Ao trocar de aba ou minimizar para a bandeja, o Deck reduz a renderização das páginas ocultas e mantém as sessões abertas. O menu da bandeja mostra as contas conectadas e a atividade de hunt. Use **Sair** para encerrar o aplicativo e suas sessões.
 
-1. Abra [Actions → Build Windows](https://github.com/ZtHLs/PokeIdleDeck/actions/workflows/build-windows.yml).
-2. Para reaproveitar um pacote, abra a execução mais recente concluída com sucesso. Para gerar um novo, clique em **Run workflow**, selecione a branch **main** e confirme em **Run workflow**.
-3. Aguarde o job **windows-x64** terminar. Na página dessa execução, vá a **Artifacts** e baixe **PokeIdleDECK-Windows-x64**.
-4. Extraia o ZIP no Windows. Abra o arquivo terminado em **-setup.exe** e siga as etapas do instalador.
-5. Abra **PokeIdleDECK** pelo menu Iniciar. O ZIP também contém **PokeIdleDECK.exe**, que pode ser aberto diretamente como versão portátil.
+As extensões são configuradas por conta. Para mudar quais estão habilitadas, encerre a sessão correspondente antes de alterar as opções. O Deck prepara atualizações do PokeSniper para aplicar com as sessões fechadas. [PokeSniper na Chrome Web Store](https://chromewebstore.google.com/detail/rotom-sniper-assistente-p/olccbpdjdkbfgondiiaicmlifhbcggmk)
 
-### Compilar no seu Windows
+## Mercado
 
-1. Instale o Rust estável para Windows x64 (MSVC) pelo [rustup](https://rustup.rs/) e o [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) com a carga de trabalho **Desenvolvimento para desktop com C++** e o Windows SDK.
-2. Baixe o código atual da branch `main` (ou atualize seu clone) e feche o PokeIdleDECK se estiver aberto.
-3. Execute o [build.bat](./build.bat). Quando a compilação terminar, abra o `PokeIdleDECK.exe` gerado na mesma pasta. Repita esses passos para atualizar o executável.
+Selecione um treinador conectado em **Mercado**. As consultas usam a sessão dessa conta no PokéIdle.
 
-Para gerar também o instalador NSIS, instale o Node.js e execute na raiz do repositório:
+### Itens e Precificar Pokémon
+
+- **Itens** cruza o catálogo com o estoque disponível para venda. Busque pelo nome, alterne entre Coins e Gemas e consulte preços por unidade. O painel mostra a referência das vendas, a oferta atual e os sinais de alta ou baixa.
+- **Precificar Pokémon** avalia Pokémon da equipe, coleção, reserva ou vitrine. O painel mostra a faixa estimada de venda e permite copiar o preço sugerido. As referências consideram vendas comparáveis dos últimos 90 dias e anúncios ativos.
+- **Anúncios e vendas** mostra a ficha e o preço dos comparáveis, com filtros de origem, espécie, faixa de preço, nota, nível e período. A coluna **Comparação** usa nota, IV e nível para indicar se o Pokémon selecionado é superior, inferior, semelhante ou tem atributos mistos. A participação de cada registro na estimativa aparece na própria tabela.
+
+### Trader automático
+
+Em **Mercado → Assistente → Compra e venda automática**, abra **Configurar**. Selecione Pokémon ou itens da vitrine, defina tetos por moeda e configure a nota mínima e a margem desejada. Também é possível colocar na fila Pokémon da coleção e compras anteriores. As margens iniciais são de 23% para Pokémon e 32% para itens.
+
+1. **Referência de venda.** O trader prioriza vendas confirmadas do mesmo item ou da mesma espécie na moeda da revenda. Usa os últimos 7 dias quando há amostra suficiente e busca referências em até 90 dias quando necessário.
+2. **Preço de revenda.** A média fica visível para comparação. Para calcular a compra, o trader usa a referência do precificador de Pokémon ou a mediana por unidade dos itens para conter o efeito de transações atípicas. Quando usa 90 dias para Pokémon, considera a parte inferior da faixa estimada. Os anúncios ativos servem para verificar a oferta de compra e orientar ajustes em anúncios de revenda.
+3. **Nota, nível e procura.** O trader compara nota e nível com as médias da espécie. Uma oferta abaixo dessas médias pode passar com pelo menos cinco vendas comparáveis nos últimos 7 dias, confiança suficiente no precificador e margem preservada na faixa conservadora.
+4. **Margem e saldo.** A decisão desconta a comissão e as diárias aplicáveis, verifica o saldo e respeita os tetos configurados. As operações abertas do trader comprometem até 25% do saldo de referência de cada moeda. Para comparar moedas, o Assistente usa a equivalência configurada ou estima uma pelas vendas recentes.
+5. **Confirmação.** O trader reconfirma a oferta antes de enviar a compra. Uma tentativa ou participação no sorteio fica pendente até o jogo confirmar a compra. Depois, o trader aguarda a disponibilidade do ativo e o prazo de revenda antes de anunciar.
+
+A referência e o lucro exibidos são estimativas. O jogo define a comissão, a carência de compra e o resultado dos sorteios. [Regras do Mercado da Comunidade](https://pokeidle.io/terms)
+
+### Acompanhar preços, Operações e Meus anúncios
+
+| Aba | O que mostra |
+| --- | --- |
+| **Acompanhar preços** | Nota, nível, preço, ação do trader, referência histórica, revenda estimada e lucro líquido estimado. Filtre compras confirmadas, recusas, espera por preço e operações em andamento. O gasto aparece na moeda do anúncio original. A diária continua no cálculo do lucro. A aba também reúne as regras individuais de itens e a conciliação por lotes. |
+| **Operações** | Subabas para operações em andamento, compras confirmadas, vendas confirmadas, avaliações e operações encerradas. Abra **Em andamento** para remover um Pokémon da automação ou retirar um anúncio e encerrar a operação. |
+| **Meus anúncios** | Lista os anúncios ativos da conta, mostra a nota dos Pokémon e oferece atalhos para avaliar, editar ou retirar um anúncio. |
+
+### Snipe
+
+Abra **Mercado → Assistente → Snipe** para acompanhar fragmentos, casas e bicicletas. Escolha o item, configure o preço máximo por unidade em Coins, Gemas ou ambas e defina a quantidade desejada. Marque **Ilimitada** para continuar enquanto a regra e o Snipe estiverem ativos.
+
+O Snipe faz compras sem criar anúncios de revenda. A regra mostra quantas unidades foram confirmadas e quantas ainda faltam. Tentativas e sorteios ficam no log com sprite, preço, quantidade, data e hora. As compras confirmadas registram também o horário da confirmação e avançam a meta. O filtro permite encontrar tentativas, sorteios, compras confirmadas, falhas e casos sem confirmação.
+
+## Logs e notificações
+
+| Área | Informação registrada |
+| --- | --- |
+| **Atividade** | Capturas com nota a partir de 3,500, shinies e drops raros da Outland. Os registros trazem treinador, data, hora, mapa, hunt e os detalhes disponíveis do encontro. |
+| **Compras e Vendas** | Até 120 transações por conta, com horário, preço, sprite do Pokémon ou item e nota do Pokémon quando o jogo fornece os dados. Use o filtro por conta e os botões de atualização para sincronizar o histórico. |
+| **Sistema** | Histórico de conexões e status do Assistente nas contas abertas. |
+| **Notificações** | Categorias configuráveis para capturas, shinies, compras, vendas e eventos de sistema. As notificações aparecem no monitor ativo, inclusive quando o Deck está na bandeja. O valor anunciado no aviso de venda é o líquido recebido após a comissão. |
+
+## Instalação e compilação
+
+### Pacote do GitHub
+
+1. Abra a página do workflow **Build Windows** no GitHub. [Build Windows](https://github.com/ZtHLs/PokeIdleDeck/actions/workflows/build-windows.yml)
+2. Escolha uma execução bem-sucedida ou use **Run workflow** para gerar um pacote da branch desejada.
+3. Baixe o artefato **PokeIdleDECK-Windows-x64**. O ZIP contém o instalador `-setup.exe` e o executável portátil `PokeIdleDECK.exe`.
+
+### Build local
+
+Instale o Rust estável para Windows x64 (MSVC), o Microsoft C++ Build Tools com a carga de trabalho **Desenvolvimento para desktop com C++** e o Windows SDK. [Instalação do Rust](https://rustup.rs/) · [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
+
+| Comando | Resultado |
+| --- | --- |
+| `.\build.bat` | Compila em modo release e atualiza `PokeIdleDECK.exe` na raiz após o build. Feche essa cópia do Deck antes de usar o comando. |
+| `.\build.bat --build-only --no-pause` | Gera o executável em `src-tauri/target/x86_64-pc-windows-msvc/release/`. |
+| `.\build.bat --check --no-pause` | Executa a checagem do código nativo. |
+| `.\build.bat --help` | Mostra as opções disponíveis, incluindo `--offline` para usar as dependências já presentes. |
+
+Para gerar o instalador NSIS com Node.js, execute o comando abaixo na raiz. O instalador fica na subpasta `bundle/nsis/` do diretório de release.
 
 ```powershell
 npx --yes @tauri-apps/cli@2.11.2 build --target x86_64-pc-windows-msvc --bundles nsis -- --locked
 ```
 
-Os arquivos ficam em `src-tauri/target/x86_64-pc-windows-msvc/release/`. O instalador fica na subpasta `bundle/nsis/`.
+### Testes
 
-## Extensões por treinador
-
-| Ferramenta | Como usar |
-| --- | --- |
-| **DexHunt** | Abra a conta e clique em **DexHunt**. O painel abre em Ultra Economia. Use o botão do jogo para sair do modo enquanto o painel estiver aberto. |
-| **PokeSniper** | Marque a extensão no cartão da conta. O PokeIdleDECK baixa a versão disponível na [Chrome Web Store](https://chromewebstore.google.com/detail/rotom-sniper-assistente-p/olccbpdjdkbfgondiiaicmlifhbcggmk) na primeira ativação e verifica a assinatura do pacote. Na conta aberta, clique em **PokeSniper** para acessar o cockpit. |
-
-O login é feito diretamente no jogo em cada perfil. O Google pode bloquear a autenticação em navegadores incorporados. Use um método oferecido na tela de login. As extensões são configuradas por conta. Para alterar quais estão habilitadas, encerre a sessão correspondente, salve os ajustes e abra a conta novamente. Com o PokeSniper instalado, o aplicativo consulta a loja uma vez ao iniciar. Uma versão nova é preparada em segundo plano e aplicada antes da próxima abertura de conta com todas as sessões encerradas, ou na próxima abertura do aplicativo.
-
-## Logs de atividade
-
-Os cartões mostram o treinador, o mapa, a hunt e o Pokémon selvagem com o nível do encontro quando o jogo o informa. A aba **Logs** reúne shinies, drops raros da Outland e capturas com nota a partir de 3,500. Avistamentos em Cerulean ficam fora do histórico. Os registros incluem data, hora local, conta, mapa, hunt e o nível quando informado pelo jogo. As capturas incluem a nota quando disponível. O filtro permite ver uma conta por vez, e o painel indica as extensões habilitadas e em execução. Até 120 registros são salvos ao encerrar o aplicativo. Use **Limpar logs** para apagar o histórico de todas as contas.
-
-Em **Logs → Sistema**, cada conta conectada mostra se o Assistente está ativo ou pausado. **Limpar logs** apaga o histórico de conexões de todas as contas após confirmar. Em **Configurações**, o botão **F5** fica ao lado de **Encerrar sessão** e recarrega a página da conta aberta em segundo plano.
-
-Eventos de atividade, quedas de conexão, reconexões e vendas ao vivo aparecem por cinco segundos no canto inferior direito do monitor ativo, inclusive quando o Deck está na bandeja. Os avisos mostram o treinador e os detalhes do evento, usam a cor da conta e têm 100% de opacidade. O aviso de shiny inclui a sprite do Pokémon quando o jogo disponibiliza a aparência. Nas vendas, **Valor recebido** indica o valor líquido que entrou na conta após a taxa do Mercado. Clique no **×** para dispensar o aviso. No modal **Logs → Notificações**, escolha as categorias **Captura de Pokémon (nota 3,500+)**, **Shiny**, **Compras**, **Vendas** e **Logs do sistema**. Desmarcar todas desliga os avisos. O Deck continua registrando as ocorrências.
-
-Em **Logs → Vendas**, o Deck consulta o histórico do Mercado da Comunidade das contas conectadas e guarda até 120 vendas por conta. Cada registro mostra o item ou Pokémon, o nível quando informado, o preço bruto da venda em Coins ou Gemas, o treinador e o horário local da venda. Use **Atualizar vendas** para consultar novamente a conta do filtro ou todas as contas abertas.
-
-Em **Logs → Compras**, o Deck sincroniza até 120 compras do Mercado da Comunidade por conta. Você pode filtrar por conta e consultar o histórico com **Atualizar compras**. Os cards de logs usam a mesma cor da conta na barra de navegação.
-
-## Mercado
-
-Abra **Mercado** e selecione uma conta conectada. O Deck usa essa sessão para consultar o Mercado da Comunidade diretamente no PokéIdle.
-
-### Itens
-
-A tabela mostra os ícones dos itens e cruza o catálogo oficial com as quantidades disponíveis para venda no inventário. Alterne entre **Coins** e **Gemas**, busque um item ou clique em **Atualizar** para consultar novamente.
-
-A sugestão é por unidade. O Deck compara o menor anúncio com a média de vendas de sete dias. Exibe **Bom para vender** quando o menor anúncio está pelo menos 10% acima da média e **Aguardar** quando está pelo menos 10% abaixo. O preço sugerido parte da média e pode baixar até 10% para se aproximar dos anúncios. O sinal depende de uma cotação de até uma hora e de pelo menos sete unidades vendidas em sete dias. A consulta roda sob demanda enquanto a aba está aberta.
-
-### Precificar Pokémon
-
-1. No seletor da aba **Mercado**, escolha **Precificar Pokémon**.
-2. Selecione um Pokémon da **Equipe**, **Coleção**, **Reserva** ou **Anunciados**. O seletor mostra nome, nível e nota quando disponível. Busque pelo nome, apelido ou ID para filtrar coleções grandes.
-3. Clique em **Precificar**. O card mostra os atributos e o retrato do Pokémon quando disponível. Use **Copiar preço** na moeda em que pretende anunciar.
-
-O Deck estima o preço justo e a faixa em **Gemas** e **Coins**, usando vendas comparáveis dos últimos 90 dias e anúncios em aberto. A comparação leva em conta espécie, condição shiny, nota, nível, potência, refino, golpes e poderes de combate quando disponíveis. O sinal de venda compara a concorrência atual com as vendas semelhantes dos últimos 21 dias. Se o Pokémon estiver anunciado, o card compara o preço atual com a faixa e mostra o valor sugerido.
-
-### Assistente
-
-Em **Mercado → Assistente → Revenda automática**, escolha o treinador e abra **Configurar**. A revenda usa até 75% do saldo atualizado de cada moeda dessa conta, incluindo a diária em Coins dos Pokémon. Para avaliar essa diária em uma venda em Gemas, o Assistente usa o câmbio informado ou uma referência conservadora de itens vendidos nas duas moedas.
-
-O Assistente compara Pokémon de atributos semelhantes e preços por unidade de itens negociáveis. Exige pelo menos três vendas consistentes, considera a tendência recente e a concorrência e exige ao menos **30% de retorno líquido estimado**. O preço de compra não limita o preço de revenda. Para ofertas novas ou editadas, aguarda o horário de compra informado pelo servidor (dois minutos após publicação ou mudança de preço/moeda) e reconfirma preço e saldo. A compra ou retirada inicia uma espera de 30 minutos para anunciar novamente. **Meus anúncios** mostra o horário de liberação da edição de preço informado pelo jogo.
-
-**Operações → Compras automáticas** mostra o ativo, os valores e o ID do anúncio confirmado. Cada conta acompanha uma operação por vez. A automação funciona com o Rotom desligado e revisa o preço dos próprios anúncios conforme o histórico, a concorrência, a margem e o horário permitido pelo jogo. Se o jogo pedir confirmação de segurança, consulte a conta no PokéIdle.
-
-- **Precificar** consulta preços de referência e abre as regras de acompanhamento em um modal.
-- **Meus anúncios** reúne os anúncios ativos e atalhos para avaliar, editar ou retirar no PokéIdle.
-- **Operações → Acompanhamento de itens** mantém o acompanhamento e a conciliação por lote.
-
-O Assistente e o Rotom seguem na sessão conectada enquanto você usa outra aba do Deck ou deixa a janela na bandeja. **Logs → Compras** recebe confirmações do mercado, inclusive compras do Rotom, e concilia os registros com o histórico do jogo.
-
-Os testes de desenvolvimento ficam no branch assistente-mercado.
-
-## Modo de descanso
-
-O Deck mantém as sessões silenciadas. Com o modo **Otimizado** do jogo ligado, a cena visível é desenhada a até 30 quadros por segundo. O Deck evita desenhar a cena enquanto a sessão está oculta e reduz as atualizações do painel na bandeja.
-
-O painel abre sem carregar nenhuma página do jogo. Uma conta só cria seu WebView ao ser aberta. Ao trocar de conta, abrir **Configurações**, **Mercado** ou **Logs**, ou ir para a bandeja, o PokeIdleDECK oculta a página fora de foco e desativa a exibição da cena. As sessões abertas continuam conectadas, e os temporizadores de segundo plano ficam liberados nos perfis com DexHunt ou PokeSniper habilitado. **Encerrar sessão** fecha o WebView daquela conta, e a autenticação fica salva no perfil para a próxima abertura.
-
-Contas novas usam **Modo Desempenho** por padrão. O modo compartilha os processos WebView2 e mantém um perfil para cada conta. Para ativá-lo em uma conta existente, encerre a sessão no Deck e marque a opção. O Deck salva a mudança automaticamente. Entre no jogo uma vez no novo perfil. Desmarcar a opção volta a usar o perfil anterior com os dados que estavam salvos nele.
-
-Cada conta inicia com Modo Economia e Modo Otimizado no jogo. O WebView2 recebe uma meta de memória baixa para páginas ocultas e sessões em Economia ou Ultra Economia. O aplicativo também escolhe a política de temporizadores do navegador conforme o hardware.
-
-Em **Configurações**, use **Medir consumo** para ver CPU, memória residente, RAM privada residente e GPU. As contas do mesmo ambiente WebView2 aparecem em um total único. As demais aparecem por conta. A RAM privada e a GPU dependem dos contadores disponíveis no Windows. O executável é compilado com otimização de tamanho e o áudio fica desativado. Minimizar envia o app para a bandeja, cujo menu mostra as contas conectadas e quais estão caçando. O **X** e o item **Sair** encerram o aplicativo e todas as sessões.
-
-O uso de CPU e GPU depende do hardware, do jogo e das extensões ligadas. Uma sessão que continua conectada executa tarefas em segundo plano e pode usar CPU. Para o menor consumo, encerre as contas que estiverem sobrando.
+Na branch de desenvolvimento, execute `node --test tests/*.test.mjs` com Node.js 22. A suíte cobre os cálculos, o fluxo de compras e os estados do trader com respostas simuladas do jogo. Para rodar também a suíte de interface, aponte `IDLEDECK_PLAYWRIGHT_MODULE` para o Playwright Core e `IDLEDECK_BROWSER` para o executável Chromium. [Testes do Assistente](https://github.com/ZtHLs/PokeIdleDeck/tree/assistente-mercado/tests)
 
 ---
 
